@@ -119,18 +119,7 @@ jobs:
           retention-days: 7
 
   shell:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-22.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
     uses: ./.github/workflows/kylin-shell.yml
-    with:
-      arch: ${{ matrix.arch }}
-      runner: ${{ matrix.runner }}
 
   package:
     needs: [web-dist, web-static, shell]

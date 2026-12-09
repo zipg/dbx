@@ -1,37 +1,33 @@
 name: Kylin shell
 
-# 只编译 GTK3 + WebKitGTK 4.0 外壳（不产出完整安装包），用于快速迭代：
-# 容器固定 debian:bullseye（glibc 2.31）内构建，双架构原生编译，不交叉、不走 QEMU。
+# 只编译 GTK3 + WebKitGTK 4.0 外壳（不产出安装包），用于快速迭代。
+# 容器固定 debian:bullseye（glibc 2.31）内构建，双架构各自原生编译，不交叉、不走 QEMU。
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - "feat/kylin-*"
   workflow_call:
-    inputs:
-      arch:
-        description: 目标架构（amd64 / aarch64）
-        type: string
-        required: true
-      runner:
-        description: 对应架构的 runner 标签
-        type: string
-        required: true
-    outputs:
-      artifact:
-        description: 上传的外壳产物名
-        value: dbx-desktop-${{ inputs.arch }}
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Build shell inside debian:bullseye (glibc 2.31)
-        env:
-          ARCH: ${{ inputs.arch }}
         run: |
           set -euo pipefail
           mkdir -p out
-          docker run --rm -v "$PWD:/w" -w /w -e ARCH debian:bullseye bash -lc '
+          docker run --rm -v "$PWD:/w" -w /w debian:bullseye bash -lc '
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
@@ -42,7 +38,7 @@ jobs:
 
             libc_version="$(getconf GNU_LIBC_VERSION | awk "{print \$2}")"
             echo "构建基底 glibc: $libc_version"
-            if [ "$libc_version" != "$(printf "2.31\n%s\n" "$libc_version" | sort -V | head -1)" ]; then
+            if [ "$(printf "2.31\n%s\n" "$libc_version" | sort -V | tail -1)" != "2.31" ]; then
               echo "构建基底 glibc 高于 2.31，产物会在麒麟上启动失败" >&2
               exit 1
             fi
@@ -51,7 +47,7 @@ jobs:
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.88.0
             . "$HOME/.cargo/env"
             cd compat/kylin/shell
-            cargo build --release --locked 2>/dev/null || cargo build --release
+            cargo build --release --locked
             cp target/release/dbx-desktop /w/out/dbx-desktop
 
             max_glibc="$(objdump -T /w/out/dbx-desktop | grep -oE "GLIBC_[0-9.]+" | sort -V | tail -1)"
@@ -74,7 +70,7 @@ jobs:
       - name: Upload shell binary
         uses: actions/upload-artifact@v4
         with:
-          name: dbx-desktop-${{ inputs.arch }}
+          name: dbx-desktop-${{ matrix.arch }}
           path: out/dbx-desktop
           if-no-files-found: error
           retention-days: 7
