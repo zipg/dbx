@@ -161,12 +161,11 @@ impl Backend {
             spawn_log_reader(stderr, log.clone(), verbose);
         }
 
-        let backend = Backend { child: Some(child), port, password: password.to_string(), session_cookie: None, log };
+        let mut backend = Backend { child: Some(child), port, password: password.to_string(), session_cookie: None, log };
 
         match backend.wait_ready() {
             Ok(()) => Ok(backend),
             Err(error) => {
-                let mut backend = backend;
                 let tail = backend.log_tail(20);
                 backend.shutdown();
                 Err(format!("{error}\n后端日志尾部:\n{tail}"))
@@ -174,7 +173,7 @@ impl Backend {
         }
     }
 
-    fn probe(&self) -> bool {
+    fn probe(&mut self) -> bool {
         let client = match reqwest::blocking::Client::builder().timeout(Duration::from_secs(2)).build() {
             Ok(client) => client,
             Err(_) => return false,
@@ -182,10 +181,10 @@ impl Backend {
         matches!(client.get(self.url("/api/auth/check")).send(), Ok(response) if response.status().is_success())
     }
 
-    fn wait_ready(&self) -> Result<(), String> {
+    fn wait_ready(&mut self) -> Result<(), String> {
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
-            if let Some(child) = &self.child {
+            if let Some(child) = self.child.as_mut() {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     return Err("后端进程已退出".to_string());
                 }
