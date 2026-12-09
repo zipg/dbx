@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
+use gio::prelude::*;
 use glib::Cast;
 use gtk::prelude::*;
 use webkit2gtk::prelude::*;
