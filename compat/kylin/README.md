@@ -27,6 +27,13 @@ Tauri 2 在 Linux 上绑定 `webkit2gtk-4.1` + `libsoup3`，麒麟/UOS 只有 `w
 | `installer.sh` | 自解压安装器模板（XDG 用户态安装、`.desktop`、`uninstall`） |
 | `../../scripts/kylin/` | 前端降级构建链（`vite.kylin.config.ts` + 产物改写 + JSC 门禁） |
 
+## 构建环境要点（踩过的坑）
+
+- **bullseye 已 EOL**：`deb.debian.org/debian-security` 里 bullseye 的包索引还在但文件已归档，直接 `apt-get install` 会刷一屏 404。构建与冒烟容器都改成 `archive.debian.org` + `Acquire::Check-Valid-Until "false"`，同时也让 glibc 2.31 基线与包版本完全可复现。
+- **gtk-rs 0.15 / webkit2gtk 0.18 的 API 与新版差异**：`webkit2gtk` 没有 `prelude`（trait 直接在 crate 根）；`WebContext::default()` 是「取默认上下文」的 getter，返回 `Option`，要用 `WebContext::new()`；`soup2` 的库名是 `soup`；`PolicyDecision` 只能 downcast 到 `NavigationPolicyDecision`（`NavigationAction` 不是 GObject）；`glib 0.15` 没有 `Propagation`，信号用 `glib::signal::Inhibit(bool)`。
+- **GApplication 会解析 argv**：外壳参数（`--ui-smoke` 等）必须先自己消化，再 `app.run_with_args(&["dbx-desktop"])`，否则 GApplication 会以 `Unknown option` 退出；退出也必须用 `app.quit()`，`gtk::main_quit()` 对 GtkApplication 不生效（CI 上表现为超时挂死）。
+- **无头冒烟**：`xvfb-run + dbus-run-session`，探针结果通过 `document.title` 回传（不依赖 javascriptcore 绑定），并带 45s watchdog。
+
 ## 本地出包
 
 ```bash
