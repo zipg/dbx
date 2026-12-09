@@ -24,48 +24,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Build shell inside debian:bullseye (glibc 2.31)
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          docker run --rm -v "$PWD:/w" -w /w debian:bullseye bash -lc '
-            set -euo pipefail
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y --no-install-recommends \
-              ca-certificates curl git pkg-config build-essential binutils file \
-              libgtk-3-dev libwebkit2gtk-4.0-dev
-            rm -rf /var/lib/apt/lists/*
-
-            libc_version="$(getconf GNU_LIBC_VERSION | awk "{print \$2}")"
-            echo "构建基底 glibc: $libc_version"
-            if [ "$(printf "2.31\n%s\n" "$libc_version" | sort -V | tail -1)" != "2.31" ]; then
-              echo "构建基底 glibc 高于 2.31，产物会在麒麟上启动失败" >&2
-              exit 1
-            fi
-            echo "webkit2gtk-4.0: $(pkg-config --modversion webkit2gtk-4.0)"
-
-            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.88.0
-            . "$HOME/.cargo/env"
-            cd compat/kylin/shell
-            cargo build --release --locked
-            cp target/release/dbx-desktop /w/out/dbx-desktop
-
-            max_glibc="$(objdump -T /w/out/dbx-desktop | grep -oE "GLIBC_[0-9.]+" | sort -V | tail -1)"
-            echo "最高 GLIBC 符号: $max_glibc"
-            if [ "$(printf "GLIBC_2.31\n%s\n" "$max_glibc" | sort -V | tail -1)" != "GLIBC_2.31" ]; then
-              echo "外壳 GLIBC 符号超过 2.31" >&2
-              exit 1
-            fi
-            readelf -d /w/out/dbx-desktop | grep -E "NEEDED" | sed "s/^/  /"
-            if readelf -d /w/out/dbx-desktop | grep -qE "libwebkit2gtk-4\.1|libsoup-3\.0"; then
-              echo "外壳错误链接 4.1/soup3" >&2
-              exit 1
-            fi
-            if ! readelf -d /w/out/dbx-desktop | grep -qE "libwebkit2gtk-4\.0"; then
-              echo "外壳没有链接 libwebkit2gtk-4.0" >&2
-              exit 1
-            fi
-          '
+        run: bash compat/kylin/build-shell.sh ${{ matrix.arch }} out/dbx-desktop
 
       - name: Upload shell binary
         uses: actions/upload-artifact@v4
