@@ -6,7 +6,7 @@ mod ssh_prompt;
 mod state;
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use argon2::password_hash::rand_core::OsRng;
@@ -84,6 +84,20 @@ fn web_agent_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
 
 fn web_agent_dir_from_env(data_dir: &std::path::Path, agent_dir: Option<String>) -> std::path::PathBuf {
     agent_dir.map(std::path::PathBuf::from).unwrap_or_else(|| data_dir.join("agents"))
+}
+
+/// Resolve the listening address.
+///
+/// Defaults to all interfaces so container and reverse-proxy deployments keep
+/// working unchanged. Desktop shells that host `dbx-web` on the same machine
+/// pass `DBX_BIND_ADDR=127.0.0.1`, which keeps the API off every other network
+/// interface and out of reach for other local users.
+fn bind_addr_from_env(value: Option<&str>, port: u16) -> SocketAddr {
+    let ip = match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => raw.parse::<IpAddr>().unwrap_or_else(|_| panic!("DBX_BIND_ADDR must be an IP address, got {raw}")),
+        None => IpAddr::from([0, 0, 0, 0]),
+    };
+    SocketAddr::new(ip, port)
 }
 
 fn normalize_public_base_path(value: Option<String>) -> String {
@@ -1188,7 +1202,7 @@ async fn main() {
 
     // Bind address
     let port: u16 = std::env::var("DBX_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4224);
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = bind_addr_from_env(std::env::var("DBX_BIND_ADDR").ok().as_deref(), port);
 
     tracing::info!("DBX Web server starting on http://{}", addr);
     if public_base_path != "/" {
@@ -1239,6 +1253,24 @@ mod tests {
         assert!(predicate.should_compress(&compression_response("application/json")));
         assert!(!predicate.should_compress(&compression_response("text/event-stream")));
         assert!(!predicate.should_compress(&compression_response(XLSX_CONTENT_TYPE)));
+    }
+
+    #[test]
+    fn bind_addr_defaults_to_all_interfaces() {
+        assert_eq!(bind_addr_from_env(None, 4224).to_string(), "0.0.0.0:4224");
+        assert_eq!(bind_addr_from_env(Some("   "), 4224).to_string(), "0.0.0.0:4224");
+    }
+
+    #[test]
+    fn bind_addr_honors_loopback_override() {
+        assert_eq!(bind_addr_from_env(Some("127.0.0.1"), 4224).to_string(), "127.0.0.1:4224");
+        assert_eq!(bind_addr_from_env(Some(" ::1 "), 9).to_string(), "[::1]:9");
+    }
+
+    #[test]
+    #[should_panic(expected = "DBX_BIND_ADDR must be an IP address")]
+    fn bind_addr_rejects_non_ip_values() {
+        bind_addr_from_env(Some("localhost"), 4224);
     }
 
     #[test]
