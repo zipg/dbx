@@ -139,6 +139,7 @@ pub fn run(
 
     let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
     let (tray_tx, tray_rx) = std::sync::mpsc::channel::<crate::tray::TrayCommand>();
+    let tray_rx = Rc::new(RefCell::new(tray_rx));
     {
         let sink = sink.clone();
         app.connect_command_line(move |app, command_line| {
@@ -209,8 +210,15 @@ pub fn run(
                 let window = window.clone();
                 let app = app.clone();
                 let webview = webview.clone();
+                let tray_rx = tray_rx.clone();
                 glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
-                    while let Ok(command) = tray_rx.try_recv() {
+                    let mut received = Vec::new();
+                    if let Ok(rx) = tray_rx.try_borrow() {
+                        while let Ok(command) = rx.try_recv() {
+                            received.push(command);
+                        }
+                    }
+                    for command in received {
                         match command {
                             crate::tray::TrayCommand::Show => window.present(),
                             crate::tray::TrayCommand::Quit => {

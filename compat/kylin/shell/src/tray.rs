@@ -7,7 +7,8 @@
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
-use ksni::{Icon, MenuItem, StandardItem, Tray, TrayService};
+use ksni::menu::{MenuItem, StandardItem};
+use ksni::{Icon, Tray, TrayService};
 
 /// 托盘发给主线程的命令。
 #[derive(Clone, Copy, Debug)]
