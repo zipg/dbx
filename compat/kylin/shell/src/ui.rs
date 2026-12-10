@@ -323,7 +323,7 @@ fn attach_blank_screen_watchdog(
         let data_dir = data_dir.clone();
         glib::timeout_add_seconds_local_once(20, move || {
             if *probe_done.borrow() {
-                return glib::Continue(false);
+                return;
             }
             *probe_done.borrow_mut() = true;
             crate::render::log(&data_dir, "20s 内未完成加载/探针（疑似卡在白屏）");
@@ -340,7 +340,6 @@ fn attach_blank_screen_watchdog(
             dialog.run();
             dialog.hide();
             app.quit();
-            glib::Continue(false)
         });
     }
     webview.connect_load_changed(glib::clone!(@strong app, @strong data_dir => move |webview, event| {
@@ -353,7 +352,7 @@ fn attach_blank_screen_watchdog(
         let data_dir = data_dir.clone();
         glib::timeout_add_seconds_local_once(10, move || {
             if *probe_done.borrow() {
-                return glib::Continue(false);
+                return;
             }
             let original_title = webview.title().map(|title| title.to_string()).unwrap_or_default();
             let restore_title = format!(
@@ -388,7 +387,6 @@ fn attach_blank_screen_watchdog(
                 dialog.run();
                 dialog.hide();
                 app.quit();
-                glib::Continue(false)
             });
         });
     }));
