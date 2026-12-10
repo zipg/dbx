@@ -283,6 +283,75 @@ if (typeof window !== "undefined") {
 
 async function openConnectionDeepLink(url: string) {`,
   },
+  // 多窗口：标签拖出成独立窗口时，用外壳的多窗口能力（共享同一 WebContext 会话）
+  {
+    file: "apps/desktop/src/lib/app/detachedTabWindow.ts",
+    name: "shell-detached-window",
+    from: 'export async function openDetachedTabWindow(tabId: string, title: string, position?: DetachedWindowOpenPosition): Promise<DetachedWindowOpenResult> {\n  if (!isTauriRuntime()) return { opened: false, error: "Detached windows are only available in the desktop app." };',
+    to:
+      'export async function openDetachedTabWindow(tabId: string, title: string, position?: DetachedWindowOpenPosition): Promise<DetachedWindowOpenResult> {\n' +
+      '  // 桌面外壳：没有 Tauri，但壳提供了多窗口能力（同一 WebContext，会话共享）\n' +
+      '  const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__;\n' +
+      '  if (shellWindowBridge?.openWindow) {\n' +
+      '    shellWindowBridge.openWindow(detachedWindowLabel(tabId), detachedWindowUrl(tabId));\n' +
+      '    return { opened: true };\n' +
+      '  }\n' +
+      '  if (!isTauriRuntime()) return { opened: false, error: "Detached windows are only available in the desktop app." };',
+  },
+  // 脱离窗口的内容交接：Web 形态原本是空实现；壳内多个窗口同源，用 localStorage 共享
+  {
+    file: "apps/desktop/src/lib/backend/http.ts",
+    name: "shell-detached-handoff-storage",
+    from: `export async function saveDetachedTabHandoff(_tabId: string, _handoff: DetachedTabHandoff): Promise<void> {}
+
+export async function loadDetachedTabHandoff(_tabId: string): Promise<DetachedTabHandoff | null> {
+  return null;
+}
+
+export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
+  return [];
+}
+
+export async function deleteDetachedTabHandoff(_tabId: string): Promise<void> {}`,
+    to: `const DETACHED_HANDOFF_STORAGE_KEY = "dbx-shell-detached-handoffs";
+
+function readDetachedHandoffs(): Record<string, DetachedTabHandoff> {
+  try {
+    const raw = globalThis.localStorage?.getItem(DETACHED_HANDOFF_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, DetachedTabHandoff>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDetachedHandoffs(map: Record<string, DetachedTabHandoff>): void {
+  try {
+    globalThis.localStorage?.setItem(DETACHED_HANDOFF_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    /* 存储不可用时忽略：窗口仍可打开，只是拿不到交接内容 */
+  }
+}
+
+export async function saveDetachedTabHandoff(tabId: string, handoff: DetachedTabHandoff): Promise<void> {
+  const map = readDetachedHandoffs();
+  map[tabId] = handoff;
+  writeDetachedHandoffs(map);
+}
+
+export async function loadDetachedTabHandoff(tabId: string): Promise<DetachedTabHandoff | null> {
+  return readDetachedHandoffs()[tabId] ?? null;
+}
+
+export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
+  return Object.values(readDetachedHandoffs());
+}
+
+export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
+  const map = readDetachedHandoffs();
+  delete map[tabId];
+  writeDetachedHandoffs(map);
+}`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",

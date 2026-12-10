@@ -2922,17 +2922,44 @@ export async function saveOpenTabsState(payload: OpenTabsStatePayload): Promise<
   await saveBrowserAppState("open_tabs", payload);
 }
 
-export async function saveDetachedTabHandoff(_tabId: string, _handoff: DetachedTabHandoff): Promise<void> {}
+const DETACHED_HANDOFF_STORAGE_KEY = "dbx-shell-detached-handoffs";
 
-export async function loadDetachedTabHandoff(_tabId: string): Promise<DetachedTabHandoff | null> {
-  return null;
+function readDetachedHandoffs(): Record<string, DetachedTabHandoff> {
+  try {
+    const raw = globalThis.localStorage?.getItem(DETACHED_HANDOFF_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, DetachedTabHandoff>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDetachedHandoffs(map: Record<string, DetachedTabHandoff>): void {
+  try {
+    globalThis.localStorage?.setItem(DETACHED_HANDOFF_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    /* 存储不可用时忽略：窗口仍可打开，只是拿不到交接内容 */
+  }
+}
+
+export async function saveDetachedTabHandoff(tabId: string, handoff: DetachedTabHandoff): Promise<void> {
+  const map = readDetachedHandoffs();
+  map[tabId] = handoff;
+  writeDetachedHandoffs(map);
+}
+
+export async function loadDetachedTabHandoff(tabId: string): Promise<DetachedTabHandoff | null> {
+  return readDetachedHandoffs()[tabId] ?? null;
 }
 
 export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
-  return [];
+  return Object.values(readDetachedHandoffs());
 }
 
-export async function deleteDetachedTabHandoff(_tabId: string): Promise<void> {}
+export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
+  const map = readDetachedHandoffs();
+  delete map[tabId];
+  writeDetachedHandoffs(map);
+}
 
 export async function approveDetachedWindowClose(): Promise<void> {}
 

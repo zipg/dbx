@@ -20,6 +20,12 @@ function errorMessage(error: unknown): string {
 }
 
 export async function openDetachedTabWindow(tabId: string, title: string, position?: DetachedWindowOpenPosition): Promise<DetachedWindowOpenResult> {
+  // 桌面外壳：没有 Tauri，但壳提供了多窗口能力（同一 WebContext，会话共享）
+  const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__;
+  if (shellWindowBridge?.openWindow) {
+    shellWindowBridge.openWindow(detachedWindowLabel(tabId), detachedWindowUrl(tabId));
+    return { opened: true };
+  }
   if (!isTauriRuntime()) return { opened: false, error: "Detached windows are only available in the desktop app." };
   let finishOperation: (() => void) | undefined;
   try {
