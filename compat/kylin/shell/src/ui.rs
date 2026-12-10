@@ -226,11 +226,8 @@ fn build_window(
         let window_for_bridge = window.clone();
         let app_for_bridge = app.clone();
         ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
-            let message = result
-                .js_value()
-                .and_then(|value| value.to_str())
-                .map(|text| text.to_string())
-                .unwrap_or_default();
+            // JSC 的 Value 用 Display 取字符串（to_str 在 ValueExt trait 里，且未被 re-export）
+            let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
             match message.as_str() {
                 "minimize" => window_for_bridge.iconify(),
                 "maximize" => {
