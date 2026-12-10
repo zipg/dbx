@@ -82,6 +82,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     minimize: function () { post("minimize"); },
     toggleMaximize: function () { post("maximize"); },
     close: function () { post("close"); },
+    notify: function (title, body) { post("notify|" + String(title) + "|" + String(body)); },
     openWindow: function (label, url) { post("open-window:" + String(label) + "|" + String(url)); },
     closeWindow: function (label) { post("close-window:" + String(label)); },
     focusWindow: function (label) { post("focus-window:" + String(label)); },
@@ -314,12 +315,24 @@ fn build_window(
         let window_for_bridge = window.clone();
         let app_for_bridge = app.clone();
         let context_for_bridge = context.clone();
+        let data_dir_for_bridge = data_dir.clone();
         let registry_for_bridge = windows.clone();
         ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
             // JSC 的 Value 用 Display 取字符串（to_str 在 ValueExt trait 里，且未被 re-export）
             let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
             match message.as_str() {
                 "minimize" => window_for_bridge.iconify(),
+                other if other.starts_with("notify|") => {
+                    let rest = other.trim_start_matches("notify|");
+                    let (title, body) = match rest.split_once('|') {
+                        Some(parts) => parts,
+                        None => (rest, ""),
+                    };
+                    let notification = gio::Notification::new(title);
+                    notification.set_body(Some(body));
+                    app_for_bridge.send_notification(None, &notification);
+                    crate::render::log(&data_dir_for_bridge, &format!("系统通知：{title} / {body}"));
+                }
                 other if other.starts_with("open-window:") => {
                     let rest = other.trim_start_matches("open-window:");
                     let (label, url) = match rest.split_once('|') {
