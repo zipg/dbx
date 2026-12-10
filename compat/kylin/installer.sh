@@ -2,6 +2,7 @@
 # DBX 麒麟/UOS 兼容包自解压安装器（末尾拼接 tar.gz 负载，不要单独执行本文件）。
 #
 #   ./DBX-<version>-linux-<arch>-installer            安装到用户目录（无需 root）
+#   ./DBX-<version>-linux-<arch>-installer --dry-run  只打印影响清单，一个字节都不写
 #   ./DBX-<version>-linux-<arch>-installer --uninstall 卸载（保留数据目录）
 #
 # 如果所在目录是 noexec（常见于 /media、U 盘），直接执行会报「权限不够」，
@@ -19,29 +20,108 @@ BIN_DIR="$HOME/.local/bin"
 DESKTOP_FILE="$DESKTOP_DIR/dbx.desktop"
 LAUNCHER_LINK="$BIN_DIR/dbx"
 
+DATA_DIR="$DATA_HOME/$APP_ID/data"
+
 info() { printf '\033[32m[dbx]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[dbx]\033[0m %s\n' "$*" >&2; }
+
+# 只读预演：把将要创建/覆盖/保留的每一项都列出来，不写盘。
+describe() {
+  local path="$1" label="$2"
+  if [ -e "$path" ]; then
+    local size kind
+    if [ -d "$path" ]; then kind="目录"; size="$(du -sh "$path" 2>/dev/null | awk '{print $1}')"
+    else kind="文件"; size="$(du -h "$path" 2>/dev/null | awk '{print $1}')"; fi
+    printf '  %-34s %s（已存在，%s %s，mtime %s）\n' "$label" "$path" "$kind" "$size" "$(date -r "$path" '+%F %T' 2>/dev/null || echo '?')"
+  else
+    printf '  %-34s %s（不存在，将新建）\n' "$label" "$path"
+  fi
+}
+
+dry_run() {
+  echo "== DBX $APP_VERSION 安装影响预演（不会写入任何文件）=="
+  echo
+  echo "当前身份：$(id -un 2>/dev/null || echo unknown)    HOME=$HOME"
+  echo "XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}"
+  echo
+  echo "将创建/覆盖："
+  describe "$APP_DIR" "程序目录（整目录替换）"
+  describe "$DESKTOP_DIR/dbx.desktop" "应用菜单项"
+  describe "$BIN_DIR/dbx" "命令软链"
+  for candidate in "${XDG_DESKTOP_DIR:-}" "$HOME/Desktop" "$HOME/桌面"; do
+    [ -n "$candidate" ] && [ -d "$candidate" ] && describe "$candidate/dbx.desktop" "桌面图标" && break
+  done
+  echo
+  echo "会保留、绝不删除："
+  describe "$DATA_DIR" "用户数据（连接/历史/SQL）"
+  echo
+  echo "不会触碰："
+  echo "  - 系统路径（/usr、/opt、/etc）与包管理器状态：安装器不调用 sudo、不写 dpkg/rpm 数据库"
+  echo "  - 其它应用的数据目录（含 dbx-web 在 \$HOME/.dbx-web 或自定义 DBX_DATA_DIR 下的数据）"
+  echo "  - 本机已有的 DBX 安装目录之外的任何文件"
+  echo
+
+  local conflicts=0
+  echo "冲突检测："
+  if command -v dpkg >/dev/null 2>&1 && dpkg -l 2>/dev/null | awk '{print $2}' | grep -qx 'dbx'; then
+    echo "  [注意] 系统里存在通过 deb 安装的 dbx 包（与本安装互不影响，但 PATH 里可能有同名命令）"; conflicts=$((conflicts + 1))
+  fi
+  if command -v rpm >/dev/null 2>&1 && rpm -q dbx >/dev/null 2>&1; then
+    echo "  [注意] 系统里存在通过 rpm 安装的 dbx 包"; conflicts=$((conflicts + 1))
+  fi
+  if [ -e "$BIN_DIR/dbx" ] && [ ! -L "$BIN_DIR/dbx" ]; then
+    echo "  [注意] $BIN_DIR/dbx 是真实文件而不是软链，安装会覆盖它"; conflicts=$((conflicts + 1))
+  fi
+  if pgrep -fa 'dbx-desktop|dbx-web-bin' >/dev/null 2>&1; then
+    echo "  [注意] 检测到正在运行的 DBX 进程，安装会替换其程序目录，建议先退出"
+    pgrep -fa 'dbx-desktop|dbx-web-bin' | sed 's/^/         /'
+    conflicts=$((conflicts + 1))
+  fi
+  local busy=""
+  for port in 4224 4225 4226 4227 4228; do
+    if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$port$"; then busy="$busy $port"; fi
+  done
+  if [ -n "$busy" ]; then
+    echo "  [提示] 端口$busy 已被占用（可能是现成的 dbx-web 服务）；外壳会自动往后找可用端口，不影响使用"
+  fi
+  if [ -n "${DBX_DATA_DIR:-}" ]; then
+    echo "  [提示] 环境变量 DBX_DATA_DIR=$DBX_DATA_DIR 生效：运行时数据会写到那里，而不是上面的默认目录"
+  fi
+  [ "$conflicts" -eq 0 ] && echo "  未发现会阻断安装的冲突"
+  echo
+  echo "完全撤销：$0 --uninstall && rm -rf \"$DATA_DIR\""
+  echo "沙箱试跑（不动真实 HOME）："
+  echo "  tmp=\$(mktemp -d); HOME=\$tmp XDG_DATA_HOME=\$tmp/xdg bash \"$0\" --no-desktop-icon"
+  echo "  HOME=\$tmp XDG_DATA_HOME=\$tmp/xdg \"\$tmp/xdg/$APP_ID/app/bin/dbx-desktop\""
+}
 
 uninstall() {
   rm -rf "$APP_DIR"
   rm -f "$DESKTOP_FILE" "$LAUNCHER_LINK"
-  info "已卸载 $APP_NAME（数据目录 $DATA_HOME/$APP_ID/data 保留）"
+  info "已卸载 ${APP_NAME}（数据目录 $DATA_HOME/$APP_ID/data 保留）"
   exit 0
 }
 
 NO_DESKTOP_ICON=0
+DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
     --no-desktop-icon) NO_DESKTOP_ICON=1 ;;
+    --dry-run | -n) DRY_RUN=1 ;;
   esac
 done
+
+if [ "$DRY_RUN" = 1 ]; then
+  dry_run
+  exit 0
+fi
 
 case "${1:-}" in
   --uninstall | -u) uninstall ;;
   --version) echo "$APP_VERSION"; exit 0 ;;
   --help | -h)
-    printf 'DBX %s 麒麟兼容版安装器\n\n  %s                      安装（含桌面图标）\n  %s --no-desktop-icon   安装但不建桌面图标\n  %s --uninstall         卸载（保留数据目录）\n' \
-      "$APP_VERSION" "$0" "$0" "$0"
+    printf 'DBX %s 麒麟兼容版安装器\n\n  %s                      安装（含桌面图标）\n  %s --dry-run           只打印影响清单，不写任何文件\n  %s --no-desktop-icon   安装但不建桌面图标\n  %s --uninstall         卸载（保留数据目录）\n' \
+      "$APP_VERSION" "$0" "$0" "$0" "$0"
     exit 0
     ;;
 esac
@@ -52,7 +132,7 @@ if command -v findmnt >/dev/null 2>&1 && findmnt -no OPTIONS -T "$self_dir" 2>/d
   warn "请改用：bash "$0"   或先把文件复制到 \$HOME 再运行"
 fi
 for tool in awk tar; do
-  command -v "$tool" >/dev/null 2>&1 || { warn "缺少 $tool，无法解包安装"; exit 1; }
+  command -v "$tool" >/dev/null 2>&1 || { warn "缺少 ${tool}，无法解包安装"; exit 1; }
 done
 
 payload_line="$(awk '/^__PAYLOAD_BELOW__$/{print NR + 1; exit}' "$0")"
@@ -120,12 +200,12 @@ cat > "$APP_DIR/uninstall" <<EOF
 set -euo pipefail
 rm -rf "$APP_DIR"
 rm -f "$DESKTOP_FILE" "$LAUNCHER_LINK"
-echo "已卸载 $APP_NAME（数据目录 $DATA_HOME/$APP_ID/data 保留）"
+echo "已卸载 ${APP_NAME}（数据目录 $DATA_HOME/$APP_ID/data 保留）"
 EOF
 chmod +x "$APP_DIR/uninstall"
 
 info "已安装 $APP_NAME $APP_VERSION 到 $APP_DIR"
-info "启动：$APP_DIR/bin/dbx-desktop（或桌面菜单 / $LAUNCHER_LINK）"
+info "启动：$APP_DIR/bin/dbx-desktop（或桌面菜单 / ${LAUNCHER_LINK}）"
 info "卸载：$APP_DIR/uninstall 或 bash \"$0\" --uninstall"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
