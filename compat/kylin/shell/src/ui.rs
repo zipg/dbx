@@ -82,6 +82,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     minimize: function () { post("minimize"); },
     toggleMaximize: function () { post("maximize"); },
     close: function () { post("close"); },
+    setClipboard: function (text, html) { post("clip|" + String(text) + "|" + String(html || "")); },
     notify: function (title, body) { post("notify|" + String(title) + "|" + String(body)); },
     openWindow: function (label, url) { post("open-window:" + String(label) + "|" + String(url)); },
     closeWindow: function (label) { post("close-window:" + String(label)); },
@@ -127,6 +128,7 @@ pub fn run(
     open_targets: Vec<serde_json::Value>,
     new_window_url: Option<String>,
     notify_test: bool,
+    clipboard_test: bool,
 ) -> i32 {
     // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
     let sink = TargetSink::new(open_targets);
@@ -186,6 +188,9 @@ pub fn run(
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
             let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone());
+            if clipboard_test {
+                clipboard_self_test(&data_dir);
+            }
             if notify_test {
                 let notification = gio::Notification::new("DBX 通知自检");
                 notification.set_body(Some("如果你看到这条通知，说明系统通知通道可用。"));
@@ -330,6 +335,11 @@ fn build_window(
             let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
             match message.as_str() {
                 "minimize" => window_for_bridge.iconify(),
+                other if other.starts_with("clip|") => {
+                    let rest = other.trim_start_matches("clip|");
+                    let (text, html) = rest.split_once('|').unwrap_or((rest, ""));
+                    set_clipboard(text, html, &data_dir_for_bridge);
+                }
                 other if other.starts_with("notify|") => {
                     let rest = other.trim_start_matches("notify|");
                     let (title, body) = match rest.split_once('|') {
@@ -1041,5 +1051,57 @@ fn open_secondary_window(
     let label_owned = label.to_string();
     window.connect_destroy(move |_| {
         registry.borrow_mut().remove(&label_owned);
+    });
+}
+
+/// 用 GTK 剪贴板写文本（可选同时写 `text/html`）。
+/// WebKit 的异步剪贴板在无用户手势时会被拒绝，桌面壳不需要这层限制。
+fn set_clipboard(text: &str, html: &str, data_dir: &Path) {
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    if html.is_empty() {
+        clipboard.set_text(text);
+        return;
+    }
+    let targets = vec![
+        gtk::TargetEntry::new("text/html", gtk::TargetFlags::empty(), 0),
+        gtk::TargetEntry::new("UTF8_STRING", gtk::TargetFlags::empty(), 1),
+        gtk::TargetEntry::new("text/plain;charset=utf-8", gtk::TargetFlags::empty(), 2),
+        gtk::TargetEntry::new("text/plain", gtk::TargetFlags::empty(), 3),
+    ];
+    let text_owned = text.to_string();
+    let html_owned = html.to_string();
+    let data_dir_owned = data_dir.to_path_buf();
+    let stored = std::rc::Rc::new(std::cell::RefCell::new(Some((html_owned, text_owned))));
+    clipboard.set_with_data(
+        &targets,
+        move |_, selection, info| {
+            let guard = stored.borrow();
+            let Some((html, text)) = guard.as_ref() else { return };
+            let payload = match info {
+                0 => html.as_bytes().to_vec(),
+                _ => text.as_bytes().to_vec(),
+            };
+            selection.set(gtk::gdk::Atom::intern(match info {
+                0 => "text/html",
+                1 => "UTF8_STRING",
+                2 => "text/plain;charset=utf-8",
+                _ => "text/plain",
+            }), 8, &payload);
+        },
+        move |_, _| {
+            crate::render::log(&data_dir_owned, "剪贴板内容已被取走");
+        },
+    );
+}
+
+/// `--clipboard-test`：写入 text/html + text/plain 并读回校验。
+fn clipboard_self_test(data_dir: &Path) {
+    set_clipboard("DBX_CLIP_PLAIN", "<b>DBX_CLIP_HTML</b>", data_dir);
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    let data_dir = data_dir.to_path_buf();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+        let text = clipboard.wait_for_text().map(|value| value.to_string()).unwrap_or_default();
+        eprintln!("[dbx-shell] 剪贴板自检：text={text:?}");
+        crate::render::log(&data_dir, &format!("剪贴板自检：text={text:?}"));
     });
 }

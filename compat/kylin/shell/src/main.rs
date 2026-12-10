@@ -101,6 +101,7 @@ fn real_main() -> i32 {
     let mut open_targets: Vec<serde_json::Value> = Vec::new();
     let mut new_window_url: Option<String> = None;
     let mut notify_test = false;
+    let mut clipboard_test = false;
     let mut force_safe_render = false;
     let mut verbose = std::env::var_os("DBX_SHELL_VERBOSE").is_some();
 
@@ -124,6 +125,9 @@ fn real_main() -> i32 {
             "--version" | "-V" => {
                 println!("dbx-desktop (kylin shell) {} build {}", env!("CARGO_PKG_VERSION"), render::BUILD_TAG);
                 return 0;
+            }
+            "--clipboard-test" => {
+                clipboard_test = true;
             }
             "--notify-test" => {
                 notify_test = true;
@@ -236,5 +240,6 @@ fn real_main() -> i32 {
         open_targets,
         new_window_url,
         notify_test,
+        clipboard_test,
     )
 }
