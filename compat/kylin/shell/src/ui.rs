@@ -350,6 +350,7 @@ fn attach_blank_screen_watchdog(
         let window = window.clone();
         let app = app.clone();
         let data_dir = data_dir.clone();
+        let probe_done = probe_done.clone();
         glib::timeout_add_seconds_local_once(10, move || {
             if *probe_done.borrow() {
                 return;
