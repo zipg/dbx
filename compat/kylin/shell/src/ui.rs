@@ -142,7 +142,7 @@ pub fn run(
         let pending = pending.clone();
         app.connect_command_line(move |app, command_line| {
             for arg in command_line.arguments().iter().skip(1) {
-                let arg = arg.to_string();
+                let arg = arg.to_string_lossy().to_string();
                 if let Some(target) = crate::open_target_from_arg(&arg) {
                     pending.borrow_mut().push(target);
                 }
