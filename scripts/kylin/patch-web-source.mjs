@@ -368,6 +368,25 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
     }
     toastState.message.value = msg;`,
   },
+  // 剪贴板：壳内走 GTK 剪贴板桥（WebKit 的异步剪贴板在无手势时会被拒）
+  {
+    file: "apps/desktop/src/lib/common/clipboard.ts",
+    name: "shell-copy-to-clipboard",
+    from: `export async function copyToClipboard(text: string, env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): Promise<void> {
+  text = clipboardLineEndings(text);
+`,
+    to: `export async function copyToClipboard(text: string, env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): Promise<void> {
+  text = clipboardLineEndings(text);
+
+  // 桌面外壳：GTK 剪贴板不受 WebKit 手势限制
+  const shellClipboard = (globalThis as unknown as { __DBX_SHELL__?: { setClipboard?: (text: string, html?: string) => void } }).__DBX_SHELL__;
+  if (shellClipboard?.setClipboard) {
+    shellClipboard.setClipboard(text);
+    recordClipboardWrite();
+    return;
+  }
+`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
