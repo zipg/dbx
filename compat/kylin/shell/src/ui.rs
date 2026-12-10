@@ -164,11 +164,25 @@ pub fn run(
                     attach_ui_smoke(&webview, &out_dir, hold_seconds, smoke_result_for_ui.clone(), app.clone())
                 }
                 None => {
+                    // 关闭按钮先交给应用确认（未保存 SQL / AI 运行 / 后台任务），
+                    // 前端确认后经桥发 "close" 才真正退出；3 秒无响应则兜底退出。
                     let app = app.clone();
-                    window.connect_delete_event(move |_, _| {
-                        app.quit();
-                        glib::signal::Inhibit(false)
-                    });
+                    let webview = webview.clone();
+                    let closing = Rc::new(RefCell::new(false));
+                    window.connect_delete_event(glib::clone!(@strong closing => move |_, _| {
+                        if *closing.borrow() {
+                            return glib::signal::Inhibit(false);
+                        }
+                        *closing.borrow_mut() = true;
+                        webview.run_javascript(
+                            "window.dispatchEvent(new Event('dbx-shell-request-close'))",
+                            None::<&gio::Cancellable>,
+                            |_| {},
+                        );
+                        let app = app.clone();
+                        glib::timeout_add_seconds_local_once(3, move || app.quit());
+                        glib::signal::Inhibit(true)
+                    }));
                 }
             }
 
