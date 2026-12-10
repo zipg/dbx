@@ -43,6 +43,9 @@ jobs:
       - name: Downgrade produced assets (color-mix / media range)
         run: node scripts/kylin/patch-web-assets.mjs --dir dist-kylin
 
+      - name: Inject ES2023 shims into index.html
+        run: node scripts/kylin/inject-web-polyfill.mjs --dir dist-kylin
+
       - name: Gate frontend for JSC 2.38
         run: node scripts/kylin/verify-web-compat.mjs --dir dist-kylin
 
