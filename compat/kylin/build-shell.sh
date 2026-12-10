@@ -54,8 +54,8 @@ docker run --rm \
     bin="/w/out/dbx-desktop.$TARGET_ARCH"
     max_glibc="$(objdump -T "$bin" | grep -oE "GLIBC_[0-9.]+" | sort -V | tail -1)"
     echo "最高 GLIBC 符号: $max_glibc"
-    if [ "$(printf "GLIBC_2.31\n%s\n" "$max_glibc" | sort -V | tail -1)" != "GLIBC_2.31" ]; then
-      echo "外壳 GLIBC 符号超过 2.31" >&2
+    if [ "$(printf "GLIBC_2.28\n%s\n" "$max_glibc" | sort -V | tail -1)" != "GLIBC_2.28" ]; then
+      echo "外壳 GLIBC 符号超过 2.28（UOS 20 / 龙芯麒麟 上会起不来）" >&2
       exit 1
     fi
     readelf -d "$bin" | grep -E "NEEDED" | sed "s/^/  /"

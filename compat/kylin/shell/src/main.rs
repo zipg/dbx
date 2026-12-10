@@ -6,6 +6,8 @@
 //! 外壳只链接系统自带的 GTK3 / WebKitGTK 4.0。
 
 mod backend;
+// 见 compat_shim.rs：去掉 glibc 2.29 唯一符号依赖
+mod compat_shim;
 mod ui;
 
 use std::path::PathBuf;

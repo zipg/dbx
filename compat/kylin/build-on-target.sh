@@ -66,8 +66,8 @@ echo "== ELF 门禁 =="
 bin="$repo_root/out/dbx-desktop.$package_arch"
 max_glibc="$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1)"
 echo "  最高 GLIBC 符号: $max_glibc"
-if [ "$(printf 'GLIBC_2.31\n%s\n' "$max_glibc" | sort -V | tail -1)" != "GLIBC_2.31" ]; then
-  echo "外壳 GLIBC 符号超过 2.31，本机底盘过新，请改在 debian:bullseye 容器里构建" >&2
+if [ "$(printf 'GLIBC_2.28\n%s\n' "$max_glibc" | sort -V | tail -1)" != "GLIBC_2.28" ]; then
+  echo "外壳 GLIBC 符号超过 2.28，本机底盘过新，请改在 debian:bullseye 容器里构建" >&2
   exit 1
 fi
 readelf -d "$bin" | grep NEEDED | sed 's/^/  /'

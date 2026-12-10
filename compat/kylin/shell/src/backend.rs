@@ -137,7 +137,8 @@ impl Backend {
             .env("DBX_PASSWORD", password)
             .env_remove("DBX_DISABLE_PASSWORD")
             .env("HOME", std::env::var_os("HOME").unwrap_or_default())
-            .current_dir(&paths.data_dir)
+            // 不设 current_dir：std 会为此引用 glibc 2.29 的 addchdir_np，
+            // 数据目录已由 DBX_DATA_DIR 显式传入。
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null());

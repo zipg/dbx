@@ -9,7 +9,8 @@
 #     --out out/kylin
 #
 # 硬门禁（任一项失败即中止，绝不产出可疑包）：
-#   1. 外壳 ELF 的最高 GLIBC 符号版本 <= 2.31（可用 --glibc-floor 覆盖）
+#   1. 外壳 ELF 的最高 GLIBC 符号版本 <= 2.28（可用 --glibc-floor 覆盖）
+#      —— UOS 20 aarch64（glibc 2.28.34-deepin1）、龙芯麒麟 2.28 都能跑
 #   2. 外壳不得链接 libwebkit2gtk-4.1 / libsoup-3.0
 #   3. 后端 dbx-web-bin 必须是完全静态（无 interpreter、无共享库依赖）
 #   4. 前端产物必须含 index.html
@@ -22,7 +23,7 @@ WEB_BIN=""
 DIST_DIR=""
 ICON=""
 OUT_DIR="out/kylin"
-GLIBC_FLOOR="2.31"
+GLIBC_FLOOR="2.28"
 
 while [ $# -gt 0 ]; do
   case "$1" in
