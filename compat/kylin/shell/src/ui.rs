@@ -387,6 +387,7 @@ fn attach_blank_screen_watchdog(
                 dialog.run();
                 dialog.hide();
                 app.quit();
+                glib::Continue(false)
             });
         });
     }));
