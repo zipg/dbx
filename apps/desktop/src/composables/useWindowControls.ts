@@ -88,7 +88,9 @@ export function useWindowControls() {
   const isAlwaysOnTop = ref(false);
   const isMac = isMacOS();
   const isDesktop = isTauriRuntime();
-  const showControls = shouldShowWindowControls(isMac, isDesktop);
+  const shellBridge = (window as unknown as { __DBX_SHELL__?: { minimize: () => void; toggleMaximize: () => void; close: () => void } }).__DBX_SHELL__;
+  const showControls = shouldShowWindowControls(isMac, isDesktop || Boolean(shellBridge));
+  const isEmbeddedShell = Boolean(shellBridge);
 
   let unlistenResize: (() => void) | null = null;
   let unlistenFocus: (() => void) | null = null;
@@ -111,11 +113,19 @@ export function useWindowControls() {
   }
 
   async function minimize() {
+    if (shellBridge) {
+      shellBridge.minimize();
+      return;
+    }
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     await getCurrentWindow().minimize();
   }
 
   async function toggleMaximize() {
+    if (shellBridge) {
+      shellBridge.toggleMaximize();
+      return;
+    }
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     await getCurrentWindow().toggleMaximize();
     setTimeout(updateWindowState, 50);
@@ -134,6 +144,10 @@ export function useWindowControls() {
   }
 
   async function close() {
+    if (shellBridge) {
+      shellBridge.close();
+      return;
+    }
     if (!isDesktop) return;
     await api.requestAppClose();
   }
@@ -167,6 +181,7 @@ export function useWindowControls() {
   return {
     isMac,
     isDesktop,
+    isEmbeddedShell,
     showControls,
     isMaximized,
     isFullscreen,

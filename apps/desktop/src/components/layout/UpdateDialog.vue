@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+// 桌面外壳注入的标记：壳内不展示 docker 部署相关的更新提示
+const isEmbeddedShell = typeof window !== "undefined" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, Loader2, RefreshCw, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -459,7 +461,7 @@ watch(
                 v-html="renderedNotes"
                 @click="handleReleaseNotesClick"
               />
-              <p v-if="!isDesktop && updateInfo?.update_available" class="text-xs text-muted-foreground">
+              <p v-if="!isDesktop && !isEmbeddedShell && updateInfo?.update_available" class="text-xs text-muted-foreground">
                 {{ t("updates.dockerUsersRun") }}
                 <code class="rounded bg-muted px-1 py-0.5 text-[11px]">docker compose pull && docker compose up -d</code>
                 {{ t("updates.toUpdate") }}

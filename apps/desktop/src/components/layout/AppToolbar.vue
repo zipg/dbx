@@ -145,7 +145,7 @@ const orderedToolbarKeys = computed(() => ({
 watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
-const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
+const { isMac, isDesktop, isEmbeddedShell, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
 const workspaceWindowLabels = computed(() => [...new Set([props.workspaceWindowLabel, ...(props.workspaceWindowTargets ?? []).map((window) => window.label)])].filter((label): label is string => !!label));
 const detachedWindowLabels = computed(() => workspaceWindowLabels.value.filter((label) => label !== "main").sort());
 function defaultWorkspaceWindowName(label: string) {
@@ -928,7 +928,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 <template>
   <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden" :style="toolbarStyle" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
     <a
-      v-if="!isDesktop && webLogoPosition === 'left'"
+      v-if="!isDesktop && !isEmbeddedShell && webLogoPosition === 'left'"
       href="https://dbxio.com"
       target="_blank"
       rel="noopener noreferrer"

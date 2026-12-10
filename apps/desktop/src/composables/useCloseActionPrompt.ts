@@ -38,7 +38,9 @@ export function useCloseActionPrompt(options: { requestClose: (action: AppCloseA
   }
 
   async function performCloseAction(action: AppCloseAction) {
-    if (!isTauriRuntime()) return;
+    // 桌面外壳没有 Tauri，但同样能完成关闭动作（经 __DBX_SHELL__ 桥）
+    const shellBridge = (window as unknown as { __DBX_SHELL__?: { close: () => void } }).__DBX_SHELL__;
+    if (!isTauriRuntime() && !shellBridge) return;
     if (action === "window") {
       await api.completeWindowClose();
       return;

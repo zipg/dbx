@@ -8,7 +8,9 @@ type ResizeDirection = Parameters<Window["startResizeDragging"]>[0];
 
 // Geometry matches `.dbx-app-root` padding (MARGIN). Only the GRAB px just outside the
 // visible edge are grabbable, so the rest of the transparent margin (the shadow) is inert.
-const MARGIN = 20;
+const SHELL_BRIDGE = (window as unknown as { __DBX_SHELL__?: { resize?: (direction: string) => void } }).__DBX_SHELL__;
+// 壳内没有 Tauri 的透明外扩边距，把手直接贴在真实窗口边缘
+const MARGIN = SHELL_BRIDGE ? 0 : 20;
 const GRAB = 6;
 const CORNER = 14;
 const OUTER = MARGIN - GRAB;
@@ -28,6 +30,10 @@ const handles: { direction: ResizeDirection; cursor: string; style: Record<strin
 async function startResize(direction: ResizeDirection, event: MouseEvent) {
   if (event.button !== 0) return;
   event.preventDefault();
+  if (SHELL_BRIDGE?.resize) {
+    SHELL_BRIDGE.resize(direction);
+    return;
+  }
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().startResizeDragging(direction);
 }

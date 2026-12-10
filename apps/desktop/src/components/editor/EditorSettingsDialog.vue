@@ -4317,7 +4317,7 @@ const settingsCategoryNav = computed<{ value: SettingsCategory; label: string }[
   { value: "ai", label: t("settings.aiTab") },
   { value: "mcp" as const, label: t("settings.mcpTab") },
   { value: "updates" as const, label: t("settings.updatesTab") },
-  ...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),
+  ...((isWeb && !isEmbeddedShell) ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),
   { value: "about", label: t("settings.aboutTab") },
 ]);
 const settingsTabsWithApplyFooter = new Set<SettingsCategory>(["editor", "formatter", "appearance", "navigation", "data", "shortcuts", "snippets", "updates"]);
@@ -4783,6 +4783,8 @@ const mcpCopied = ref<"" | McpCopyKind>("");
 const mcpConfigTab = ref<McpConfigTab>("claude");
 const mcpHttpConfigTab = ref<McpHttpClientTab>("claude");
 const mcpTransportTab = ref<McpTransportTab>("stdio");
+// 桌面外壳：MCP stdio 属于桌面能力，安全页在本壳内无意义（口令由外壳托管）
+const isEmbeddedShell = typeof window !== "undefined" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);
 const mcpManagementTab = ref<McpManagementTab>("access");
 const formatterMode = ref<"form" | "json">("form");
 const mcpHttpSettings = ref<McpHttpServerSettings>({
@@ -14114,7 +14116,7 @@ LIMIT 100;</pre>
                     </div>
                   </div>
                   <Badge
-                    v-if="!isWeb && mcpManagementTab === 'access' && mcpTransportTab === 'stdio'"
+                    v-if="(!isWeb || isEmbeddedShell) && mcpManagementTab === 'access' && mcpTransportTab === 'stdio'"
                     variant="outline"
                     class="shrink-0 rounded-md"
                     :class="mcpStatusTone === 'ok' ? 'border-green-500/40 text-green-600 dark:text-green-400' : mcpStatusTone === 'warning' ? 'border-amber-500/40 text-amber-600 dark:text-amber-400' : 'text-muted-foreground'"
@@ -14147,8 +14149,8 @@ LIMIT 100;</pre>
                           <TabsTrigger value="stdio" class="min-w-0 flex-initial px-3" :title="t('settings.mcpTransportLocalStdio')"
                             ><span class="truncate">{{ t("settings.mcpTransportLocalStdio") }}</span></TabsTrigger
                           >
-                          <TabsTrigger value="http" class="min-w-0 flex-initial px-3" :title="t('settings.mcpTransportHttpService')"
-                            ><span class="truncate">{{ t("settings.mcpTransportHttpService") }}</span></TabsTrigger
+                          <TabsTrigger value="http" class="min-w-0 flex-none px-3" :title="t('settings.mcpTransportHttpService')"
+                            ><span class="whitespace-nowrap">{{ t("settings.mcpTransportHttpService") }}</span></TabsTrigger
                           >
                         </TabsList>
                         <Button type="button" variant="ghost" size="sm" class="h-7 min-w-8 shrink gap-1.5 text-xs" :aria-label="t('settings.mcpOpenCallHistory')" :title="t('settings.mcpOpenCallHistory')" data-mcp-open-call-history @click="requestMcpCallHistory()">

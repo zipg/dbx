@@ -199,6 +199,43 @@ const RULES = [
     from: '...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),',
     to: '...((isWeb && !isEmbeddedShell) ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),',
   },
+  // 外壳：关闭按钮 → 走应用自己的关闭确认流程（未保存 SQL / AI 运行 / 后台任务）
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-close-request-listener",
+    from: "function requestUnsavedTabsCloseConfirmation(action: AppCloseAction): boolean {",
+    to:
+      "// 桌面外壳注入：窗口关闭按钮转成应用内关闭流程\n" +
+      "if (typeof window !== \"undefined\") {\n" +
+      "  window.addEventListener(\"dbx-shell-request-close\", () => requestAppClose(\"quit\"));\n" +
+      "}\n\n" +
+      "function requestUnsavedTabsCloseConfirmation(action: AppCloseAction): boolean {",
+  },
+  {
+    file: "apps/desktop/src/composables/useCloseActionPrompt.ts",
+    name: "shell-allow-close-action",
+    from: "  async function performCloseAction(action: AppCloseAction) {\n    if (!isTauriRuntime()) return;",
+    to:
+      "  async function performCloseAction(action: AppCloseAction) {\n" +
+      "    // 桌面外壳没有 Tauri，但同样能完成关闭动作（经 __DBX_SHELL__ 桥）\n" +
+      "    const shellBridge = (window as unknown as { __DBX_SHELL__?: { close: () => void } }).__DBX_SHELL__;\n" +
+      "    if (!isTauriRuntime() && !shellBridge) return;",
+  },
+  {
+    file: "apps/desktop/src/lib/backend/http.ts",
+    name: "shell-complete-app-close",
+    from: `export async function completeAppClose(_action: "quit" | "hide", _quitRequestId?: string): Promise<void> {
+  return undefined;
+}`,
+    to: `export async function completeAppClose(action: "quit" | "hide", _quitRequestId?: string): Promise<void> {
+  // 桌面外壳：确认退出后由外壳真正关窗/停后端
+  const shellBridge = (window as unknown as { __DBX_SHELL__?: { close: () => void } }).__DBX_SHELL__;
+  if (shellBridge && action === "quit") {
+    shellBridge.close();
+  }
+  return undefined;
+}`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",

@@ -2962,7 +2962,12 @@ export async function saveTransferTaskLibrary(library: unknown): Promise<void> {
   await saveBrowserAppState("transfer_task_library", library);
 }
 
-export async function completeAppClose(_action: "quit" | "hide", _quitRequestId?: string): Promise<void> {
+export async function completeAppClose(action: "quit" | "hide", _quitRequestId?: string): Promise<void> {
+  // 桌面外壳：确认退出后由外壳真正关窗/停后端
+  const shellBridge = (window as unknown as { __DBX_SHELL__?: { close: () => void } }).__DBX_SHELL__;
+  if (shellBridge && action === "quit") {
+    shellBridge.close();
+  }
   return undefined;
 }
 

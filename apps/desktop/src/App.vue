@@ -425,6 +425,8 @@ const { setupFileDrop } = useFileDrop();
 const { openSqlFile } = useSqlFilePicker();
 
 const isDesktop = isTauriRuntime();
+// 麒麟/UOS 桌面外壳注入的标记（见 scripts/kylin/inject-web-polyfill.mjs）
+const isEmbeddedShell = typeof window !== "undefined" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);
 const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
 const windowContext = resolveWindowContext();
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
@@ -2777,6 +2779,11 @@ function handleWebBeforeUnload(event: BeforeUnloadEvent) {
   if (activeBackgroundTaskCount.value <= 0) return;
   event.preventDefault();
   event.returnValue = "";
+}
+
+// 桌面外壳注入：窗口关闭按钮转成应用内关闭流程
+if (typeof window !== "undefined") {
+  window.addEventListener("dbx-shell-request-close", () => requestAppClose("quit"));
 }
 
 function requestUnsavedTabsCloseConfirmation(action: AppCloseAction): boolean {
@@ -5896,7 +5903,7 @@ onUnmounted(() => {
     </div>
     <TooltipProvider :delay-duration="300">
       <SidebarDangerDialogHost />
-      <LinuxResizeHandles v-if="drawLinuxFloatingFrame" />
+      <LinuxResizeHandles v-if="drawLinuxFloatingFrame || isEmbeddedShell" />
       <!-- 外壳维持 760x600 的 *视觉* 像素最小可用尺寸（参见 fix(desktop): prevent scaled window clipping）。
            webview 缩放是重排式的，最小尺寸必须除以实际倍率换算成 CSS 像素
            （见 appShellMinSizeStyleForScale）——固定 CSS 下限在约 165% 以上缩放
@@ -5940,7 +5947,7 @@ onUnmounted(() => {
           :can-new-query="canCreateNewQuery"
           :has-sql-file-connections="hasSqlFileConnections"
           :immediate-syncing="immediateSyncing"
-          :show-logout="!isDesktop && needsAuth"
+          :show-logout="!isDesktop && needsAuth && !isEmbeddedShell"
           @new-connection="showConnectionDialog = true"
           @expand-sidebar="setSidebarOpen(true)"
           @new-query="newQuery({ preferredSource: lastFocusedSidebarSurface ? 'sidebar' : undefined })"
