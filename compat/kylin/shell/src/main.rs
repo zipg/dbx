@@ -6,6 +6,7 @@
 //! 外壳只链接系统自带的 GTK3 / WebKitGTK 4.0。
 
 mod backend;
+mod render;
 // 见 compat_shim.rs：去掉 glibc 2.29 唯一符号依赖
 mod compat_shim;
 mod ui;
@@ -26,7 +27,9 @@ fn print_help() {
          选项:\n\
            --smoke-test            仅启动后端、登录并校验会话后退出（CI 用）\n\
            --ui-smoke <目录>        真渲染探针，报告写入 <目录>/ui-smoke-report.json
-           --hold <秒>             探针完成后保持窗口存活，便于外部抓屏\n\
+           --hold <秒>             探针完成后保持窗口存活，便于外部抓屏
+           --disable-gpu           软件渲染兜底（关 DMABUF/合成器/强制 llvmpipe），白屏时用
+           --safe-mode             同 --disable-gpu\n\
            --verbose, -v           把后端日志透传到 stderr\n\
            --version, -V           打印版本\n\
            --help, -h              打印本帮助\n\
@@ -37,7 +40,8 @@ fn print_help() {
            DBX_DATA_DIR            覆盖数据目录（默认 $XDG_DATA_HOME/com.dbx.desktop/data）\n\
            DBX_PORT                指定后端端口（默认桌面专用段 47100..47199，并记住上次端口）
                                    —— 刻意避开 dbx-web 默认的 4224，避免与已有 web 部署抢端口\n\
-           DBX_SHELL_VERBOSE=1     等于 --verbose"
+           DBX_SHELL_VERBOSE=1     等于 --verbose
+           DBX_SHELL_SAFE_RENDER=1 等于 --disable-gpu"
     );
 }
 
@@ -45,6 +49,7 @@ fn real_main() -> i32 {
     let mut smoke_backend = false;
     let mut smoke_ui: Option<PathBuf> = None;
     let mut hold_seconds: u32 = 0;
+    let mut force_safe_render = false;
     let mut verbose = std::env::var_os("DBX_SHELL_VERBOSE").is_some();
 
     let mut args = std::env::args().skip(1);
@@ -55,6 +60,7 @@ fn real_main() -> i32 {
                 smoke_ui = Some(PathBuf::from(args.next().unwrap_or_else(|| "ui-smoke".to_string())));
                 smoke_backend = false;
             }
+            "--disable-gpu" | "--safe-mode" => force_safe_render = true,
             "--hold" => {
                 hold_seconds = args.next().and_then(|value| value.parse().ok()).unwrap_or(0);
             }
@@ -82,6 +88,20 @@ fn real_main() -> i32 {
             return 1;
         }
     };
+
+    // 渲染兜底必须在创建 WebView 之前确定（WebKit 只读一次这些变量）。
+    render::record_environment(&paths.data_dir);
+    let marker_present = render::safe_render_marker_present(&paths.data_dir);
+    if force_safe_render || marker_present || render::safe_render_requested_by_env() {
+        let reason = if force_safe_render {
+            "命令行 --disable-gpu/--safe-mode"
+        } else if marker_present {
+            "上次启动检测到白屏，沿用软件渲染"
+        } else {
+            "DBX_SHELL_SAFE_RENDER=1"
+        };
+        render::apply_safe_render(reason);
+    }
 
     let started = std::time::Instant::now();
     let mut backend = match backend::Backend::start(&paths, verbose) {
@@ -116,5 +136,5 @@ fn real_main() -> i32 {
         paths.data_dir.display()
     );
 
-    ui::run(paths.icon.clone(), backend, smoke_ui, hold_seconds)
+    ui::run(paths.icon.clone(), backend, smoke_ui, hold_seconds, paths.data_dir.clone())
 }

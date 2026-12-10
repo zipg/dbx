@@ -76,7 +76,13 @@ const TITLEBAR_CSS: &str = "#dbx-titlebar { background-color: #12161f; }
 #dbx-titlebar button:hover { background-color: rgba(255,255,255,0.10); }
 #dbx-titlebar button#dbx-close:hover { background-color: #c0392b; color: #ffffff; }";
 
-pub fn run(icon: Option<PathBuf>, backend: Backend, smoke_out: Option<PathBuf>, hold_seconds: u32) -> i32 {
+pub fn run(
+    icon: Option<PathBuf>,
+    backend: Backend,
+    smoke_out: Option<PathBuf>,
+    hold_seconds: u32,
+    data_dir: PathBuf,
+) -> i32 {
     let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
     let launch = LaunchInfo {
         port: backend.port,
@@ -91,6 +97,7 @@ pub fn run(icon: Option<PathBuf>, backend: Backend, smoke_out: Option<PathBuf>, 
     let smoke_state = Rc::new(RefCell::new(smoke_out));
     let launch_state = Rc::new(launch);
     let smoke_result: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
+    let data_dir = Rc::new(data_dir);
 
     {
         let smoke_state = smoke_state.clone();
@@ -103,7 +110,8 @@ pub fn run(icon: Option<PathBuf>, backend: Backend, smoke_out: Option<PathBuf>, 
             }
             let launch = launch_state.clone();
             let smoke = smoke_state.borrow_mut().take();
-            let (window, webview) = build_window(app, &launch);
+            let watchdog = smoke.is_none();
+            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog);
             window.show_all();
 
             match smoke {
@@ -147,7 +155,12 @@ pub fn run(icon: Option<PathBuf>, backend: Backend, smoke_out: Option<PathBuf>, 
     }
 }
 
-fn build_window(app: &gtk::Application, launch: &LaunchInfo) -> (gtk::ApplicationWindow, WebView) {
+fn build_window(
+    app: &gtk::Application,
+    launch: &LaunchInfo,
+    data_dir: Rc<PathBuf>,
+    watchdog: bool,
+) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
 
     let cookie_manager = context.cookie_manager();
@@ -156,6 +169,7 @@ fn build_window(app: &gtk::Application, launch: &LaunchInfo) -> (gtk::Applicatio
     }
 
     let webview = WebView::with_context(&context);
+    attach_render_diagnostics(&webview, data_dir.clone());
     if let Some(manager) = &cookie_manager {
         // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
         watch_login_redirect(&webview, manager.clone(), launch);
@@ -252,7 +266,79 @@ fn build_window(app: &gtk::Application, launch: &LaunchInfo) -> (gtk::Applicatio
         window.add(&container);
     }
 
+    if watchdog && !crate::render::safe_render_marker_present(&data_dir) {
+        attach_blank_screen_watchdog(&window, &webview, app.clone(), data_dir.clone());
+    }
+
     (window, webview)
+}
+
+/// WebProcess 崩溃（GPU/沙箱问题最常见的表现）时记日志并留下软件渲染标记，下次启动自动兜底。
+fn attach_render_diagnostics(webview: &WebView, data_dir: Rc<PathBuf>) {
+    let already = Rc::new(RefCell::new(false));
+    webview.connect_web_process_terminated(move |_, reason| {
+        crate::render::log(&data_dir, &format!("WebProcess 终止：{reason:?}"));
+        eprintln!("[dbx-shell] WebProcess 终止：{reason:?}");
+        if !*already.borrow() {
+            *already.borrow_mut() = true;
+            crate::render::mark_safe_render(&data_dir, &format!("WebProcess 终止（{reason:?}）"));
+        }
+    });
+}
+
+/// 白屏看门狗：加载完成 10s 后探一次 DOM，元素数过少就判为白屏，
+/// 写入软件渲染标记、提示用户重启，而不是让用户对着白窗口。
+fn attach_blank_screen_watchdog(
+    window: &gtk::ApplicationWindow,
+    webview: &WebView,
+    app: gtk::Application,
+    data_dir: Rc<PathBuf>,
+) {
+    let window = window.clone();
+    webview.connect_load_changed(glib::clone!(@strong app, @strong data_dir => move |webview, event| {
+        if event != webkit2gtk::LoadEvent::Finished {
+            return;
+        }
+        let webview = webview.clone();
+        let window = window.clone();
+        let app = app.clone();
+        let data_dir = data_dir.clone();
+        glib::timeout_add_seconds_local_once(10, move || {
+            let original_title = webview.title().map(|title| title.to_string()).unwrap_or_default();
+            let restore_title = format!(
+                "(function(){{try{{document.title={};}}catch(e){{}}}})()",
+                serde_json::to_string(&original_title).unwrap_or_else(|_| "\"DBX\"".to_string())
+            );
+            let probe = r#"(function(){try{var root=document.getElementById('app')||document.body||document.documentElement;document.title=JSON.stringify({elements:document.getElementsByTagName('*').length,appChildren:root?root.getElementsByTagName('*').length:0,readyState:String(document.readyState||'')});}catch(e){document.title=JSON.stringify({fatal:String(e)});}})();"#;
+            webview.run_javascript(probe, None::<&gio::Cancellable>, |_| {});
+            let webview_for_read = webview.clone();
+            glib::timeout_add_local(Duration::from_millis(600), move || {
+                let raw = webview_for_read.title().map(|title| title.to_string()).unwrap_or_default();
+                webview_for_read.run_javascript(&restore_title, None::<&gio::Cancellable>, |_| {});
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+                let elements = parsed.as_ref().and_then(|v| v.get("elements")).and_then(|v| v.as_u64()).unwrap_or(0);
+                crate::render::log(&data_dir, &format!("健康探针：{raw}"));
+                if elements >= 10 {
+                    crate::render::clear_safe_render_marker(&data_dir);
+                    return glib::Continue(false);
+                }
+                crate::render::mark_safe_render(&data_dir, "加载完成后 DOM 元素过少（疑似白屏）");
+                crate::render::write_report(&data_dir, &raw, None);
+                let dialog = gtk::MessageDialog::new(
+                    Some(&window),
+                    gtk::DialogFlags::empty(),
+                    gtk::MessageType::Warning,
+                    gtk::ButtonsType::Ok,
+                    "DBX 渲染异常（疑似白屏）\n\n已自动记录诊断信息并切换为软件渲染模式，\n请重启 DBX 后重试。",
+                );
+                dialog.set_title("DBX");
+                dialog.run();
+                dialog.hide();
+                app.quit();
+                glib::Continue(false)
+            });
+        });
+    }));
 }
 
 fn inject_cookie(manager: &CookieManager, name: &str, value: &str) {
