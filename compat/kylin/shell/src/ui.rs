@@ -138,6 +138,7 @@ pub fn run(
     };
 
     let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
+    let (tray_tx, tray_rx) = std::sync::mpsc::channel::<crate::tray::TrayCommand>();
     {
         let sink = sink.clone();
         app.connect_command_line(move |app, command_line| {
@@ -200,6 +201,32 @@ pub fn run(
                         glib::signal::Inhibit(true)
                     }));
                 }
+            }
+
+            // 托盘：启动服务 + 在主循环里消费命令
+            crate::tray::spawn(launch.icon.as_deref(), tray_tx.clone());
+            {
+                let window = window.clone();
+                let app = app.clone();
+                let webview = webview.clone();
+                glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
+                    while let Ok(command) = tray_rx.try_recv() {
+                        match command {
+                            crate::tray::TrayCommand::Show => window.present(),
+                            crate::tray::TrayCommand::Quit => {
+                                // 走应用自己的关闭确认；3 秒无响应兜底退出
+                                webview.run_javascript(
+                                    "window.dispatchEvent(new Event('dbx-shell-request-close'))",
+                                    None::<&gio::Cancellable>,
+                                    |_| {},
+                                );
+                                let app = app.clone();
+                                glib::timeout_add_seconds_local_once(3, move || app.quit());
+                            }
+                        }
+                    }
+                    glib::Continue(true)
+                });
             }
 
             webview.load_uri(&format!("http://127.0.0.1:{}/", launch.port));

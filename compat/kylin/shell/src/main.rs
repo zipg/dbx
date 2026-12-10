@@ -7,6 +7,7 @@
 
 mod backend;
 mod render;
+mod tray;
 // 见 compat_shim.rs：去掉 glibc 2.29 唯一符号依赖
 mod compat_shim;
 mod ui;
