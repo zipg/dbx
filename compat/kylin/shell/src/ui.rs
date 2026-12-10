@@ -126,6 +126,7 @@ pub fn run(
     data_dir: PathBuf,
     open_targets: Vec<serde_json::Value>,
     new_window_url: Option<String>,
+    notify_test: bool,
 ) -> i32 {
     // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
     let sink = TargetSink::new(open_targets);
@@ -185,6 +186,13 @@ pub fn run(
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
             let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone());
+            if notify_test {
+                let notification = gio::Notification::new("DBX 通知自检");
+                notification.set_body(Some("如果你看到这条通知，说明系统通知通道可用。"));
+                app.send_notification(Some("dbx-notify-test"), &notification);
+                crate::render::log(&data_dir, "系统通知自检已发送");
+                eprintln!("[dbx-shell] 系统通知自检已发送");
+            }
             windows.borrow_mut().insert("main".to_string(), window.clone());
             window.show_all();
 

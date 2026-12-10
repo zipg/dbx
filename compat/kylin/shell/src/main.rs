@@ -100,6 +100,7 @@ fn real_main() -> i32 {
     // 待打开的目标：.sql/.db 文件（壳读好内容）与 dbx:// 深链
     let mut open_targets: Vec<serde_json::Value> = Vec::new();
     let mut new_window_url: Option<String> = None;
+    let mut notify_test = false;
     let mut force_safe_render = false;
     let mut verbose = std::env::var_os("DBX_SHELL_VERBOSE").is_some();
 
@@ -123,6 +124,9 @@ fn real_main() -> i32 {
             "--version" | "-V" => {
                 println!("dbx-desktop (kylin shell) {} build {}", env!("CARGO_PKG_VERSION"), render::BUILD_TAG);
                 return 0;
+            }
+            "--notify-test" => {
+                notify_test = true;
             }
             other if other.starts_with("--new-window=") => {
                 new_window_url = Some(other.trim_start_matches("--new-window=").to_string());
@@ -223,5 +227,14 @@ fn real_main() -> i32 {
         paths.data_dir.display()
     );
 
-    ui::run(paths.icon.clone(), backend, smoke_ui, hold_seconds, paths.data_dir.clone(), open_targets, new_window_url)
+    ui::run(
+        paths.icon.clone(),
+        backend,
+        smoke_ui,
+        hold_seconds,
+        paths.data_dir.clone(),
+        open_targets,
+        new_window_url,
+        notify_test,
+    )
 }
