@@ -263,6 +263,14 @@ function bytesToBase64(bytes: Uint8Array): string {
 export async function copyToClipboard(text: string, env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): Promise<void> {
   text = clipboardLineEndings(text);
 
+  // 桌面外壳：GTK 剪贴板不受 WebKit 手势限制
+  const shellClipboard = (globalThis as unknown as { __DBX_SHELL__?: { setClipboard?: (text: string, html?: string) => void } }).__DBX_SHELL__;
+  if (shellClipboard?.setClipboard) {
+    shellClipboard.setClipboard(text);
+    recordClipboardWrite();
+    return;
+  }
+
   if (isTauriRuntime(env as unknown as Record<string, unknown>)) {
     try {
       const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
