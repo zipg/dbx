@@ -128,6 +128,8 @@ pub fn run(
 ) -> i32 {
     // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
     let sink = TargetSink::new(open_targets);
+    let windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>> =
+        Rc::new(RefCell::new(std::collections::HashMap::new()));
     // 默认既不要系统标题栏，也不要自绘条：窗口控件由前端渲染（与官方 Tauri 版一致）。
     // 需要排障时可用 DBX_SHELL_TITLEBAR=1 换回自绘条，或 DBX_SHELL_DECORATED=1 换回系统标题栏。
     let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
