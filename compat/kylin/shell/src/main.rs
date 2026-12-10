@@ -11,6 +11,8 @@ mod render;
 mod compat_shim;
 mod ui;
 
+use std::io::Write;
+use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 
 fn main() {
@@ -43,6 +45,20 @@ fn print_help() {
            DBX_SHELL_VERBOSE=1     等于 --verbose
            DBX_SHELL_SAFE_RENDER=1 等于 --disable-gpu"
     );
+}
+
+/// 取得单实例锁；返回 None 表示已有实例在运行。
+fn acquire_instance_lock(data_dir: &std::path::Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(data_dir).ok()?;
+    let path = data_dir.join("shell-instance.lock");
+    let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).ok()?;
+    unsafe {
+        if libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 {
+            Some(file)
+        } else {
+            None
+        }
+    }
 }
 
 /// 命令行参数 → 打开目标：`dbx://` 深链原样透传，文件路径则读好内容。
@@ -136,6 +152,33 @@ fn real_main() -> i32 {
             "DBX_SHELL_SAFE_RENDER=1"
         };
         render::apply_safe_render(&paths.data_dir, reason);
+    }
+
+    // 单实例：用文件锁判定（不依赖 D-Bus 会话总线）。已有实例时把参数写进队列并退出，
+    // 绝不另起一个后端 —— 早期版本正是这里漏判，导致第二个实例又起了一套 dbx-web。
+    let queue_dir = paths.data_dir.join("open-queue");
+    if let Some(lock_file) = acquire_instance_lock(&paths.data_dir) {
+        std::mem::forget(lock_file);
+        let _ = std::fs::create_dir_all(&queue_dir);
+    } else {
+        let _ = std::fs::create_dir_all(&queue_dir);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let mut payload = open_targets.clone();
+        if payload.is_empty() {
+            payload.push(serde_json::json!({ "kind": "activate" }));
+        }
+        let path = queue_dir.join(format!("{stamp}-{}.json", std::process::id()));
+        match std::fs::File::create(&path).and_then(|mut file| file.write_all(serde_json::to_string(&payload)?.as_bytes())) {
+            Ok(()) => eprintln!("[dbx-shell] 已有实例在运行，已把 {} 个请求转交", payload.len()),
+            Err(error) => {
+                eprintln!("[dbx-shell] 转交请求失败: {error}");
+                return 1;
+            }
+        }
+        return 0;
     }
 
     let started = std::time::Instant::now();

@@ -406,6 +406,30 @@ fn build_window(
     }
 
     {
+        // 轮询 open-queue：二次启动转交过来的目标与激活请求
+        let queue_dir = data_dir.join("open-queue");
+        let sink_for_queue = sink.clone();
+        let window_for_queue = window.clone();
+        glib::timeout_add_local(Duration::from_millis(700), move || {
+            if let Ok(entries) = std::fs::read_dir(&queue_dir) {
+                let mut files: Vec<std::path::PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect();
+                files.sort();
+                for path in files {
+                    let payload = std::fs::read_to_string(&path).ok();
+                    let _ = std::fs::remove_file(&path);
+                    let Some(payload) = payload else { continue };
+                    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&payload) else { continue };
+                    for item in items {
+                        if item.get("kind").and_then(|value| value.as_str()) == Some("activate") {
+                            window_for_queue.present();
+                        } else {
+                            sink_for_queue.push(item);
+                        }
+                    }
+                }
+            }
+            glib::Continue(true)
+        });
         sink.attach(&webview);
         let sink_for_load = sink.clone();
         webview.connect_load_changed(move |_, event| {
