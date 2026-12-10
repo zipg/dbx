@@ -559,6 +559,7 @@ impl TargetSink {
     }
 
     fn push(&self, target: serde_json::Value) {
+        eprintln!("[dbx-shell] 打开目标入队: {}", target);
         if self.ready.get() {
             self.dispatch(&target);
         } else {
@@ -568,6 +569,7 @@ impl TargetSink {
 
     fn flush(&self) {
         self.ready.set(true);
+        eprintln!("[dbx-shell] 页面就绪，排空打开目标队列（{} 个）", self.pending.borrow().len());
         loop {
             let target = self.pending.borrow_mut().pop();
             match target {
@@ -578,7 +580,11 @@ impl TargetSink {
     }
 
     fn dispatch(&self, target: &serde_json::Value) {
-        let Some(view) = self.view.borrow().clone() else { return };
+        let Some(view) = self.view.borrow().clone() else {
+            eprintln!("[dbx-shell] 无 WebView 可派发，丢弃目标");
+            return;
+        };
+        eprintln!("[dbx-shell] 派发打开目标: {}", target);
         let payload = match serde_json::to_string(target) {
             Ok(payload) => payload,
             Err(error) => {
