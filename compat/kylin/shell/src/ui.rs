@@ -82,6 +82,9 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     minimize: function () { post("minimize"); },
     toggleMaximize: function () { post("maximize"); },
     close: function () { post("close"); },
+    openWindow: function (label, url) { post("open-window:" + String(label) + "|" + String(url)); },
+    closeWindow: function (label) { post("close-window:" + String(label)); },
+    focusWindow: function (label) { post("focus-window:" + String(label)); },
     resize: function (direction) {
       var pointer = window.__dbxPointer || { x: 0, y: 0 };
       post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
@@ -121,6 +124,7 @@ pub fn run(
     hold_seconds: u32,
     data_dir: PathBuf,
     open_targets: Vec<serde_json::Value>,
+    new_window_url: Option<String>,
 ) -> i32 {
     // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
     let sink = TargetSink::new(open_targets);
@@ -174,7 +178,8 @@ pub fn run(
             let launch = launch_state.clone();
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
-            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone());
+            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone());
+            windows.borrow_mut().insert("main".to_string(), window.clone());
             window.show_all();
 
             match smoke {
@@ -238,6 +243,7 @@ pub fn run(
             }
 
             webview.load_uri(&format!("http://127.0.0.1:{}/", launch.port));
+
         });
     }
 
@@ -271,6 +277,8 @@ fn build_window(
     data_dir: Rc<PathBuf>,
     watchdog: bool,
     sink: Rc<TargetSink>,
+    windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>>,
+    new_window_url: Option<String>,
 ) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
     // 桌面环境常配了系统代理（UOS/麒麟自带），WebKit 默认会用代理去连本地后端，
@@ -300,11 +308,33 @@ fn build_window(
         ));
         let window_for_bridge = window.clone();
         let app_for_bridge = app.clone();
+        let context_for_bridge = context.clone();
+        let registry_for_bridge = windows.clone();
         ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
             // JSC 的 Value 用 Display 取字符串（to_str 在 ValueExt trait 里，且未被 re-export）
             let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
             match message.as_str() {
                 "minimize" => window_for_bridge.iconify(),
+                other if other.starts_with("open-window:") => {
+                    let rest = other.trim_start_matches("open-window:");
+                    let (label, url) = match rest.split_once('|') {
+                        Some(parts) => parts,
+                        None => return,
+                    };
+                    open_secondary_window(app_for_bridge.upcast_ref(), &context_for_bridge, label, url, registry_for_bridge.clone());
+                }
+                other if other.starts_with("close-window:") => {
+                    let label = other.trim_start_matches("close-window:");
+                    if let Some(window) = registry_for_bridge.borrow().get(label) {
+                        window.close();
+                    }
+                }
+                other if other.starts_with("focus-window:") => {
+                    let label = other.trim_start_matches("focus-window:");
+                    if let Some(window) = registry_for_bridge.borrow().get(label) {
+                        window.present();
+                    }
+                }
                 "maximize" => {
                     if window_for_bridge.is_maximized() {
                         window_for_bridge.unmaximize();
@@ -476,6 +506,16 @@ fn build_window(
 
     if watchdog && !crate::render::safe_render_marker_present(&data_dir) {
         attach_blank_screen_watchdog(&window, &webview, app.clone(), data_dir.clone());
+    }
+
+    // --new-window=<url>：主窗口起来后再开一个二级窗口（验证/命令行开窗）
+    if let Some(url) = new_window_url.clone() {
+        let app_for_window = app.clone();
+        let context_for_window = context.clone();
+        let windows_for_window = windows.clone();
+        glib::timeout_add_seconds_local_once(2, move || {
+            open_secondary_window(&app_for_window, &context_for_window, "secondary-cli", &url, windows_for_window);
+        });
     }
 
     (window, webview)
@@ -878,5 +918,102 @@ fn attach_ui_smoke(
                 }
             });
         });
+    });
+}
+
+/// 创建二级窗口（多窗口）：与主窗口共享同一个 WebContext（cookie/会话），
+/// 自己拥有独立的 WebView 与消息桥。label 由前端给出（如 `detached-tab-<id>`）。
+fn open_secondary_window(
+    app: &gtk::Application,
+    context: &WebContext,
+    label: &str,
+    url: &str,
+    windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>>,
+) {
+    if let Some(existing) = windows.borrow().get(label) {
+        existing.present();
+        return;
+    }
+
+    let window = gtk::ApplicationWindow::new(app);
+    window.set_title("DBX");
+    window.set_default_size(1100, 720);
+    window.set_size_request(760, 600);
+    window.set_decorated(false);
+
+    let webview = WebView::with_context(context);
+    {
+        let window_for_bridge = window.clone();
+        let app_for_bridge = app.clone();
+        let registry_for_bridge = windows.clone();
+        if let Some(ucm) = webview.user_content_manager() {
+            ucm.register_script_message_handler("dbxShell");
+            ucm.add_script(&UserScript::new(
+                SHELL_BRIDGE_JS,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
+            ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
+                let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
+                if message == "close" {
+                    // 二级窗口的关闭按钮：只关这个窗口
+                    window_for_bridge.close();
+                    return;
+                }
+                if message == "minimize" {
+                    window_for_bridge.iconify();
+                    return;
+                }
+                if message == "maximize" {
+                    if window_for_bridge.is_maximized() {
+                        window_for_bridge.unmaximize();
+                    } else {
+                        window_for_bridge.maximize();
+                    }
+                    return;
+                }
+                if let Some(rest) = message.strip_prefix("resize:") {
+                    let mut parts = rest.split(':');
+                    let direction = parts.next().unwrap_or_default();
+                    let x = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                    let y = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                    let edge = match direction {
+                        "North" => Some(gtk::gdk::WindowEdge::North),
+                        "South" => Some(gtk::gdk::WindowEdge::South),
+                        "West" => Some(gtk::gdk::WindowEdge::West),
+                        "East" => Some(gtk::gdk::WindowEdge::East),
+                        "NorthWest" => Some(gtk::gdk::WindowEdge::NorthWest),
+                        "NorthEast" => Some(gtk::gdk::WindowEdge::NorthEast),
+                        "SouthWest" => Some(gtk::gdk::WindowEdge::SouthWest),
+                        "SouthEast" => Some(gtk::gdk::WindowEdge::SouthEast),
+                        _ => None,
+                    };
+                    if let Some(edge) = edge {
+                        window_for_bridge.begin_resize_drag(edge, 1, x, y, gtk::current_event_time());
+                    }
+                    return;
+                }
+                if let Some(rest) = message.strip_prefix("close-window:") {
+                    let target = rest.to_string();
+                    if let Some(target_window) = registry_for_bridge.borrow().get(&target) {
+                        target_window.close();
+                    }
+                }
+                let _ = &app_for_bridge;
+            });
+        }
+    }
+
+    window.add(&webview);
+    window.show_all();
+    webview.load_uri(url);
+
+    windows.borrow_mut().insert(label.to_string(), window.clone());
+    let registry = windows.clone();
+    let label_owned = label.to_string();
+    window.connect_destroy(move |_| {
+        registry.borrow_mut().remove(&label_owned);
     });
 }
