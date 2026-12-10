@@ -122,8 +122,8 @@ pub fn run(
     data_dir: PathBuf,
     open_targets: Vec<serde_json::Value>,
 ) -> i32 {
-    // 待打开目标：启动参数 + 二次启动转发进来的，统一个队列，页面加载完成后逐个派发。
-    let pending = Rc::new(RefCell::new(open_targets));
+    // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
+    let sink = TargetSink::new(open_targets);
     // 默认既不要系统标题栏，也不要自绘条：窗口控件由前端渲染（与官方 Tauri 版一致）。
     // 需要排障时可用 DBX_SHELL_TITLEBAR=1 换回自绘条，或 DBX_SHELL_DECORATED=1 换回系统标题栏。
     let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
@@ -139,12 +139,12 @@ pub fn run(
 
     let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
     {
-        let pending = pending.clone();
+        let sink = sink.clone();
         app.connect_command_line(move |app, command_line| {
             for arg in command_line.arguments().iter().skip(1) {
                 let arg = arg.to_string_lossy().to_string();
                 if let Some(target) = crate::open_target_from_arg(&arg) {
-                    pending.borrow_mut().push(target);
+                    sink.push(target);
                 }
             }
             app.activate();
@@ -172,7 +172,7 @@ pub fn run(
             let launch = launch_state.clone();
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
-            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, pending.clone());
+            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone());
             window.show_all();
 
             match smoke {
@@ -235,7 +235,7 @@ fn build_window(
     launch: &LaunchInfo,
     data_dir: Rc<PathBuf>,
     watchdog: bool,
-    pending_for_targets: Rc<RefCell<Vec<serde_json::Value>>>,
+    sink: Rc<TargetSink>,
 ) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
     // 桌面环境常配了系统代理（UOS/麒麟自带），WebKit 默认会用代理去连本地后端，
@@ -405,7 +405,15 @@ fn build_window(
         window.add(&container);
     }
 
-    attach_open_target_dispatcher(&webview, pending_for_targets);
+    {
+        sink.attach(&webview);
+        let sink_for_load = sink.clone();
+        webview.connect_load_changed(move |_, event| {
+            if event == webkit2gtk::LoadEvent::Finished {
+                sink_for_load.flush();
+            }
+        });
+    }
 
     if watchdog && !crate::render::safe_render_marker_present(&data_dir) {
         attach_blank_screen_watchdog(&window, &webview, app.clone(), data_dir.clone());
@@ -532,29 +540,57 @@ fn attach_blank_screen_watchdog(
     }));
 }
 
-/// 页面每次加载完成后，把待打开目标逐个塞给前端（前端监听 dbx-shell-open-target）。
-fn attach_open_target_dispatcher(webview: &WebView, pending: Rc<RefCell<Vec<serde_json::Value>>>) {
-    let webview_for_load = webview.clone();
-    webview.connect_load_changed(move |_, event| {
-        if event != webkit2gtk::LoadEvent::Finished {
-            return;
+/// 打开目标队列：页面未就绪先排队，就绪后立即派发（`dbx-shell-open-target` 事件）。
+struct TargetSink {
+    pending: RefCell<Vec<serde_json::Value>>,
+    ready: std::cell::Cell<bool>,
+    view: RefCell<Option<WebView>>,
+}
+
+impl TargetSink {
+    fn new(initial: Vec<serde_json::Value>) -> Rc<Self> {
+        Rc::new(Self { pending: RefCell::new(initial), ready: std::cell::Cell::new(false), view: RefCell::new(None) })
+    }
+
+    fn attach(&self, webview: &WebView) {
+        *self.view.borrow_mut() = Some(webview.clone());
+        let sink_state = Rc::new(());
+        let _ = sink_state;
+    }
+
+    fn push(&self, target: serde_json::Value) {
+        if self.ready.get() {
+            self.dispatch(&target);
+        } else {
+            self.pending.borrow_mut().push(target);
         }
+    }
+
+    fn flush(&self) {
+        self.ready.set(true);
         loop {
-            let target = pending.borrow_mut().pop();
-            let Some(target) = target else { break };
-            let payload = match serde_json::to_string(&target) {
-                Ok(payload) => payload,
-                Err(error) => {
-                    eprintln!("[dbx-shell] 打开目标序列化失败: {error}");
-                    continue;
-                }
-            };
-            let script = format!(
-                "window.__dbxPendingOpen = {payload}; window.dispatchEvent(new Event('dbx-shell-open-target'));"
-            );
-            webview_for_load.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
+            let target = self.pending.borrow_mut().pop();
+            match target {
+                Some(target) => self.dispatch(&target),
+                None => break,
+            }
         }
-    });
+    }
+
+    fn dispatch(&self, target: &serde_json::Value) {
+        let Some(view) = self.view.borrow().clone() else { return };
+        let payload = match serde_json::to_string(target) {
+            Ok(payload) => payload,
+            Err(error) => {
+                eprintln!("[dbx-shell] 打开目标序列化失败: {error}");
+                return;
+            }
+        };
+        let script = format!(
+            "window.__dbxPendingOpen = {payload}; window.dispatchEvent(new Event('dbx-shell-open-target'));"
+        );
+        view.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
+    }
 }
 
 fn inject_cookie(manager: &CookieManager, name: &str, value: &str) {
