@@ -167,7 +167,10 @@ pub fn run(
         let smoke_state = smoke_state.clone();
         let launch_state = launch_state.clone();
         let smoke_result_for_ui = smoke_result.clone();
+        let windows_for_activate = windows.clone();
         app.connect_activate(move |app| {
+            let windows = windows_for_activate.clone();
+            let new_window_url = new_window_url.clone();
             if let Some(window) = app.windows().first() {
                 crate::render::log(&data_dir, "已有实例在运行：激活现有窗口（本次进程不生效任何参数）");
                 eprintln!("[dbx-shell] 已有实例在运行，已激活现有窗口");
