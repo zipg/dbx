@@ -14,11 +14,23 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const RULES = [
+  // 模板里不能直接写 window：Vue 编译成 _ctx.window（undefined），
+  // 一旦求值就是 TypeError，Vue 会吞掉并把整棵子树渲染成空 —— 表现就是白屏。
+  // 所以在 setup 里先取一个布尔常量，模板只引用它。
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "define-is-embedded-shell",
+    from: "const isDesktop = isTauriRuntime();",
+    to:
+      "const isDesktop = isTauriRuntime();\n" +
+      "// 麒麟/UOS 桌面外壳注入的标记（见 scripts/kylin/inject-web-polyfill.mjs）\n" +
+      "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
     from: ':show-logout="!isDesktop && needsAuth"',
-    to: ':show-logout="!isDesktop && needsAuth && !window.__DBX_EMBEDDED_SHELL__"',
+    to: ':show-logout="!isDesktop && needsAuth && !isEmbeddedShell"',
   },
 ];
 

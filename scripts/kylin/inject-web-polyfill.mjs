@@ -20,6 +20,33 @@ const BANNER_RULE_FROM =
 const BANNER_RULE_TO =
   'const dismissedDegraded = report.tier === "degraded" && (window.__DBX_EMBEDDED_SHELL__ === true || storage("localStorage", BANNER_KEY) === "1");';
 
+const COLLECTOR = `<script>/* DBX: 把页面与 console 错误留给外壳探针 */
+(function () {
+  if (window.__dbxSmoke) return;
+  var state = { errors: [], rejections: [] };
+  window.__dbxSmoke = state;
+  window.addEventListener("error", function (event) {
+    try { state.errors.push(String((event && event.message) || (event && event.target && event.target.tagName) || (event && event.type))); } catch (ignored) {}
+  }, true);
+  window.addEventListener("unhandledrejection", function (event) {
+    try { state.rejections.push(String(event && event.reason && (event.reason.stack || event.reason.message) || event.reason)); } catch (ignored) {}
+  });
+  ["error", "warn"].forEach(function (level) {
+    var original = console[level] ? console[level].bind(console) : function () {};
+    console[level] = function () {
+      try {
+        var text = Array.prototype.map.call(arguments, function (arg) {
+          try { return arg && arg.stack ? String(arg.stack) : String(arg); } catch (ignored) { return "?"; }
+        }).join(" ");
+        state.errors.push("console." + level + ": " + text.slice(0, 400));
+      } catch (ignored) {}
+      original.apply(null, arguments);
+    };
+  });
+})();
+</script>
+`;
+
 const POLYFILL = `<script id="${MARKER}">/* DBX: WebKitGTK 2.38 (JSC/Safari 16.0) ES2023 shims */
 (function () {
   var define = function (target, name, fn) {
@@ -121,6 +148,11 @@ if (!headMatch) {
 if (!html.includes(FLAG)) {
   const insertAt = headMatch.index + headMatch[0].length;
   html = `${html.slice(0, insertAt)}\n<script>${FLAG}</script>${html.slice(insertAt)}`;
+}
+if (!html.includes("window.__dbxSmoke = state")) {
+  const head = html.match(/<head[^>]*>/i);
+  const insertAt = head.index + head[0].length;
+  html = `${html.slice(0, insertAt)}\n${COLLECTOR}${html.slice(insertAt)}`;
 }
 if (!html.includes(`id="${MARKER}"`)) {
   const head = html.match(/<head[^>]*>/i);
