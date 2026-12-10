@@ -225,6 +225,6 @@ jobs:
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "DBX 麒麟/UOS 兼容包 $TAG" \
-              --notes "GTK3 + WebKitGTK 4.0 兼容构建（glibc 2.31）：x86_64 / aarch64 便携包与自解压安装器。"
+              --notes "GTK3 + WebKitGTK 4.0 兼容构建（glibc 2.28 基线）：x86_64 / aarch64 便携包与自解压安装器。"
           fi
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
