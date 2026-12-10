@@ -70,7 +70,7 @@ fn real_main() -> i32 {
                 return 0;
             }
             "--version" | "-V" => {
-                println!("dbx-desktop (kylin shell) {}", env!("CARGO_PKG_VERSION"));
+                println!("dbx-desktop (kylin shell) {} build {}", env!("CARGO_PKG_VERSION"), render::BUILD_TAG);
                 return 0;
             }
             other => {
@@ -100,7 +100,7 @@ fn real_main() -> i32 {
         } else {
             "DBX_SHELL_SAFE_RENDER=1"
         };
-        render::apply_safe_render(reason);
+        render::apply_safe_render(&paths.data_dir, reason);
     }
 
     let started = std::time::Instant::now();

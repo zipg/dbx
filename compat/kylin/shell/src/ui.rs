@@ -105,9 +105,12 @@ pub fn run(
         let smoke_result_for_ui = smoke_result.clone();
         app.connect_activate(move |app| {
             if let Some(window) = app.windows().first() {
+                crate::render::log(&data_dir, "已有实例在运行：激活现有窗口（本次进程不生效任何参数）");
+                eprintln!("[dbx-shell] 已有实例在运行，已激活现有窗口");
                 window.present();
                 return;
             }
+            crate::render::log(&data_dir, &format!("创建主窗口 pid={}", std::process::id()));
             let launch = launch_state.clone();
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
@@ -275,6 +278,22 @@ fn build_window(
 
 /// WebProcess 崩溃（GPU/沙箱问题最常见的表现）时记日志并留下软件渲染标记，下次启动自动兜底。
 fn attach_render_diagnostics(webview: &WebView, data_dir: Rc<PathBuf>) {
+    {
+        let data_dir = data_dir.clone();
+        webview.connect_load_changed(move |_, event| {
+            if event == webkit2gtk::LoadEvent::Started || event == webkit2gtk::LoadEvent::Finished {
+                crate::render::log(&data_dir, &format!("页面加载事件：{event:?}"));
+            }
+        });
+    }
+    {
+        let data_dir = data_dir.clone();
+        webview.connect_load_failed(move |_, _event, uri, error| {
+            crate::render::log(&data_dir, &format!("页面加载失败 {uri}: {error}"));
+            eprintln!("[dbx-shell] 页面加载失败 {uri}: {error}");
+            false
+        });
+    }
     let already = Rc::new(RefCell::new(false));
     webview.connect_web_process_terminated(move |_, reason| {
         crate::render::log(&data_dir, &format!("WebProcess 终止：{reason:?}"));
@@ -295,6 +314,35 @@ fn attach_blank_screen_watchdog(
     data_dir: Rc<PathBuf>,
 ) {
     let window = window.clone();
+    let probe_done = Rc::new(RefCell::new(false));
+    {
+        // 绝对兜底：窗口建好 20s 内既没探到结果、也没报加载失败，就按白屏处理。
+        let probe_done = probe_done.clone();
+        let window = window.clone();
+        let app = app.clone();
+        let data_dir = data_dir.clone();
+        glib::timeout_add_seconds_local_once(20, move || {
+            if *probe_done.borrow() {
+                return glib::Continue(false);
+            }
+            *probe_done.borrow_mut() = true;
+            crate::render::log(&data_dir, "20s 内未完成加载/探针（疑似卡在白屏）");
+            crate::render::mark_safe_render(&data_dir, "20s 内页面未完成加载");
+            crate::render::write_report(&data_dir, "watchdog-timeout", None);
+            let dialog = gtk::MessageDialog::new(
+                Some(&window),
+                gtk::DialogFlags::empty(),
+                gtk::MessageType::Warning,
+                gtk::ButtonsType::Ok,
+                "DBX 启动超时（页面未完成加载）\n\n已记录诊断信息并切换为软件渲染模式，请重启重试。",
+            );
+            dialog.set_title("DBX");
+            dialog.run();
+            dialog.hide();
+            app.quit();
+            glib::Continue(false)
+        });
+    }
     webview.connect_load_changed(glib::clone!(@strong app, @strong data_dir => move |webview, event| {
         if event != webkit2gtk::LoadEvent::Finished {
             return;
@@ -304,6 +352,9 @@ fn attach_blank_screen_watchdog(
         let app = app.clone();
         let data_dir = data_dir.clone();
         glib::timeout_add_seconds_local_once(10, move || {
+            if *probe_done.borrow() {
+                return glib::Continue(false);
+            }
             let original_title = webview.title().map(|title| title.to_string()).unwrap_or_default();
             let restore_title = format!(
                 "(function(){{try{{document.title={};}}catch(e){{}}}})()",
@@ -312,10 +363,12 @@ fn attach_blank_screen_watchdog(
             let probe = r#"(function(){try{var root=document.getElementById('app')||document.body||document.documentElement;document.title=JSON.stringify({elements:document.getElementsByTagName('*').length,appChildren:root?root.getElementsByTagName('*').length:0,readyState:String(document.readyState||'')});}catch(e){document.title=JSON.stringify({fatal:String(e)});}})();"#;
             webview.run_javascript(probe, None::<&gio::Cancellable>, |_| {});
             let webview_for_read = webview.clone();
+            let probe_done = probe_done.clone();
             glib::timeout_add_local(Duration::from_millis(600), move || {
                 let raw = webview_for_read.title().map(|title| title.to_string()).unwrap_or_default();
                 webview_for_read.run_javascript(&restore_title, None::<&gio::Cancellable>, |_| {});
                 let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+                *probe_done.borrow_mut() = true;
                 let elements = parsed.as_ref().and_then(|v| v.get("elements")).and_then(|v| v.as_u64()).unwrap_or(0);
                 crate::render::log(&data_dir, &format!("健康探针：{raw}"));
                 if elements >= 10 {

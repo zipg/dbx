@@ -10,6 +10,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// 构建标识：每次发版手动递增，方便从用户日志里确认到底跑的是哪一版。
+pub const BUILD_TAG: &str = "r7";
+
 /// 软件渲染兜底要设的变量。用户自己设过的值优先（不覆盖）。
 const SAFE_RENDER_ENV: &[(&str, &str)] = &[
     // 关掉 WebKit 的 DMABUF 渲染器：老显卡 / 虚拟机 / 远程桌面下最常见的白屏原因
@@ -49,7 +52,7 @@ pub fn clear_safe_render_marker(data_dir: &Path) {
 }
 
 /// 必须在创建 WebView（乃至 GTK 初始化）之前调用。
-pub fn apply_safe_render(reason: &str) {
+pub fn apply_safe_render(data_dir: &Path, reason: &str) {
     let mut applied = Vec::new();
     for (key, value) in SAFE_RENDER_ENV {
         if std::env::var_os(key).is_none() {
@@ -57,7 +60,9 @@ pub fn apply_safe_render(reason: &str) {
             applied.push(*key);
         }
     }
-    eprintln!("[dbx-shell] 启用软件渲染兜底（{reason}）：{}", applied.join(", "));
+    let summary = format!("启用软件渲染兜底（{reason}）：{}", applied.join(", "));
+    eprintln!("[dbx-shell] {summary}");
+    log(data_dir, &summary);
 }
 
 /// 记录一行诊断信息（追加写，最多保留 64KB）。
@@ -88,7 +93,11 @@ pub fn diagnostics_path(data_dir: &Path) -> PathBuf {
 
 /// 把当前渲染相关环境与平台信息写进诊断日志，方便用户回传。
 pub fn record_environment(data_dir: &Path) {
-    let mut parts = vec![format!("shell={}", env!("CARGO_PKG_VERSION"))];
+    let mut parts = vec![
+        format!("shell={}", env!("CARGO_PKG_VERSION")),
+        format!("build={}", BUILD_TAG),
+        format!("pid={}", std::process::id()),
+    ];
     for key in [
         "XDG_SESSION_TYPE",
         "WAYLAND_DISPLAY",
