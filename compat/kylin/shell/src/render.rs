@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// 构建标识：每次发版手动递增，方便从用户日志里确认到底跑的是哪一版。
-pub const BUILD_TAG: &str = "r8";
+pub const BUILD_TAG: &str = "r9";
 
 /// 软件渲染兜底要设的变量。用户自己设过的值优先（不覆盖）。
 const SAFE_RENDER_ENV: &[(&str, &str)] = &[
