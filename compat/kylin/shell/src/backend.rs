@@ -16,7 +16,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const PREFERRED_PORTS: std::ops::RangeInclusive<u16> = 4224..=4233;
+/// 桌面外壳专用端口段。
+///
+/// 绝不能再用 4224：那是 dbx-web 的默认端口，用户已有的 web 部署几乎都占着它，
+/// 外壳去抢会造成「装了桌面端把 web 服务挤掉」的端口冲突。
+/// 端口会持久化到数据目录（`shell-port`），保证 WebView 的源稳定（localStorage 按源隔离）。
+const DESKTOP_PORT_RANGE: std::ops::RangeInclusive<u16> = 47100..=47199;
+const PORT_STATE_FILE: &str = "shell-port";
 const LOG_TAIL_LINES: usize = 200;
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -102,19 +108,28 @@ impl Backend {
 
         let password = random_hex(16);
         let mut last_error = String::new();
-        let mut candidates: Vec<u16> = PREFERRED_PORTS.collect();
-        if let Ok(explicit) = std::env::var("DBX_PORT") {
-            if let Ok(port) = explicit.parse::<u16>() {
-                candidates.insert(0, port);
+        let mut candidates: Vec<u16> = Vec::new();
+
+        if let Some(explicit) = std::env::var("DBX_PORT").ok().and_then(|value| value.parse::<u16>().ok()) {
+            candidates.push(explicit);
+        } else if let Some(remembered) = read_persisted_port(&paths.data_dir) {
+            // 用上次成功过的端口，保住 WebView 的源（localStorage 里的主题/布局）。
+            if port_is_free(remembered) {
+                candidates.push(remembered);
             }
         }
+        candidates.extend(DESKTOP_PORT_RANGE.filter(|port| port_is_free(*port)));
+        // 兜底：全被占用时交给内核分配一个临时端口（源会变，配置缓存可能重置）。
         candidates.push(0);
 
         for port in candidates {
             match Self::spawn_on(paths, port, &password, verbose) {
                 Ok(mut backend) => match backend.login() {
                     // 端口就绪但口令被拒 = 该端口上跑着别的 dbx 实例，换下一个端口。
-                    Ok(()) => return Ok(backend),
+                    Ok(()) => {
+                        write_persisted_port(&paths.data_dir, backend.port);
+                        return Ok(backend);
+                    }
                     Err(error) => {
                         last_error = error;
                         backend.shutdown();
@@ -315,6 +330,26 @@ fn spawn_log_reader<R: Read + Send + 'static>(stream: R, log: Arc<Mutex<VecDeque
             guard.push_back(line);
         }
     });
+}
+
+fn port_state_file(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(PORT_STATE_FILE)
+}
+
+fn read_persisted_port(data_dir: &std::path::Path) -> Option<u16> {
+    let raw = std::fs::read_to_string(port_state_file(data_dir)).ok()?;
+    let port = raw.trim().parse::<u16>().ok()?;
+    (port >= 1024).then_some(port)
+}
+
+fn write_persisted_port(data_dir: &std::path::Path, port: u16) {
+    if let Err(error) = std::fs::write(port_state_file(data_dir), format!("{port}\n")) {
+        eprintln!("[dbx-shell] 端口记忆写入失败（不影响运行）: {error}");
+    }
+}
+
+fn port_is_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 fn pick_ephemeral_port() -> Result<u16, String> {

@@ -35,7 +35,8 @@ fn print_help() {
            DBX_WEB_BIN             覆盖 libexec/dbx-web-bin 路径\n\
            DBX_STATIC_DIR          覆盖前端产物目录\n\
            DBX_DATA_DIR            覆盖数据目录（默认 $XDG_DATA_HOME/com.dbx.desktop/data）\n\
-           DBX_PORT                指定后端端口（默认 4224..4233 依次尝试）\n\
+           DBX_PORT                指定后端端口（默认桌面专用段 47100..47199，并记住上次端口）
+                                   —— 刻意避开 dbx-web 默认的 4224，避免与已有 web 部署抢端口\n\
            DBX_SHELL_VERBOSE=1     等于 --verbose"
     );
 }

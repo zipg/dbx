@@ -77,12 +77,25 @@ dry_run() {
     pgrep -fa 'dbx-desktop|dbx-web-bin' | sed 's/^/         /'
     conflicts=$((conflicts + 1))
   fi
-  local busy=""
-  for port in 4224 4225 4226 4227 4228; do
-    if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$port$"; then busy="$busy $port"; fi
-  done
-  if [ -n "$busy" ]; then
-    echo "  [提示] 端口$busy 已被占用（可能是现成的 dbx-web 服务）；外壳会自动往后找可用端口，不影响使用"
+  local busy_web="" busy_desktop=""
+  if command -v ss >/dev/null 2>&1; then
+    local listen_ports
+    listen_ports="$(ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | sed 's/.*://' | sort -u)"
+    for port in 4224 4225; do
+      echo "$listen_ports" | grep -qx "$port" && busy_web="$busy_web $port"
+    done
+    for port in 47100 47101 47102 47103; do
+      echo "$listen_ports" | grep -qx "$port" && busy_desktop="$busy_desktop $port"
+    done
+  fi
+  if [ -n "$busy_web" ]; then
+    echo "  [提示] 端口$busy_web 已被占用（很可能是你现有的 dbx-web 服务）；桌面外壳刻意不用这个端口段，互不影响"
+  fi
+  if ! command -v ss >/dev/null 2>&1; then
+    echo "  [提示] 未安装 ss（iproute2），跳过端口占用检测"
+  fi
+  if [ -n "$busy_desktop" ]; then
+    echo "  [提示] 桌面端口段$busy_desktop 已被占用，外壳会顺延到下一个空闲端口（源变化只影响界面偏好缓存）"
   fi
   if [ -n "${DBX_DATA_DIR:-}" ]; then
     echo "  [提示] 环境变量 DBX_DATA_DIR=$DBX_DATA_DIR 生效：运行时数据会写到那里，而不是上面的默认目录"
