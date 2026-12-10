@@ -1,18 +1,24 @@
 #!/usr/bin/env node
-// 给 dist-kylin/index.html 注入 ES5 polyfill，补齐 JSC 2.38（WebKitGTK 4.0）缺失的
-// Array.prototype.toSorted/toReversed/toSpliced/with、Object/Map.groupBy、
-// Promise.withResolvers。
+// 针对嵌入式桌面外壳（麒麟 / UOS + WebKitGTK 4.0）对 dist-kylin/index.html 做两件事：
 //
-// 为什么要构建期注入而不是运行时：外壳用的是 WebContext（没有 UserContentManager），
-// 运行时 run_javascript 无法保证早于页面脚本执行；而内联经典脚本在 <head> 里会先于
-// vite 产出的 type=module 脚本（module 默认 defer）执行，顺序是确定的。
+// 1) 注入 ES2023 shim（toSorted/toReversed/toSpliced/with、Object/Map.groupBy、
+//    Promise.withResolvers）。外壳用 WebContext，运行时 run_javascript 无法保证早于
+//    页面脚本；内联经典脚本在 <head> 里会先于 vite 的 type=module 脚本执行，顺序确定。
+// 2) 关掉「检测到 Safari 16.0，建议升级浏览器」降级横幅：外壳里的 WebKit 是随系统固定
+//    的（麒麟/UOS 无法升级 WebKitGTK），这条提示只会误导用户；同时把
+//    window.__DBX_EMBEDDED_SHELL__ 置为 true，供后续规则识别。
 //
-// 幂等：已注入（存在 marker）则跳过。用法：
-//   node scripts/kylin/inject-web-polyfill.mjs --dir dist-kylin
+// 两步各自幂等；结构漂移时 fail-closed（拒绝静默跳过）。
+// 用法：node scripts/kylin/inject-web-polyfill.mjs --dir dist-kylin
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const MARKER = "dbx-kylin-polyfill";
+const FLAG = "window.__DBX_EMBEDDED_SHELL__ = true;";
+const BANNER_RULE_FROM =
+  'const dismissedDegraded = report.tier === "degraded" && storage("localStorage", BANNER_KEY) === "1";';
+const BANNER_RULE_TO =
+  'const dismissedDegraded = report.tier === "degraded" && (window.__DBX_EMBEDDED_SHELL__ === true || storage("localStorage", BANNER_KEY) === "1");';
 
 const POLYFILL = `<script id="${MARKER}">/* DBX: WebKitGTK 2.38 (JSC/Safari 16.0) ES2023 shims */
 (function () {
@@ -34,8 +40,7 @@ const POLYFILL = `<script id="${MARKER}">/* DBX: WebKitGTK 2.38 (JSC/Safari 16.0
   });
   define(Array.prototype, "toSpliced", function (start, deleteCount) {
     var copy = this.slice();
-    var args = Array.prototype.slice.call(arguments);
-    Array.prototype.splice.apply(copy, args);
+    Array.prototype.splice.apply(copy, Array.prototype.slice.call(arguments));
     return copy;
   });
   define(Array.prototype, "with", function (index, value) {
@@ -96,28 +101,47 @@ function parseArgs(argv) {
 
 const { dir } = parseArgs(process.argv.slice(2));
 const indexPath = path.join(dir, "index.html");
+let html = await readFile(indexPath, "utf8");
+const original = html;
 
-const html = await readFile(indexPath, "utf8");
-if (html.includes(`id="${MARKER}"`)) {
-  console.log("inject-web-polyfill: 已注入，跳过");
-  process.exit(0);
+// 1) 降级横幅
+if (html.includes(BANNER_RULE_FROM)) {
+  html = html.replace(BANNER_RULE_FROM, BANNER_RULE_TO);
+} else if (!html.includes(BANNER_RULE_TO)) {
+  console.error(`inject-web-polyfill: ${indexPath} 里找不到降级横幅判定，上游结构可能变了（fail-closed）`);
+  process.exit(1);
 }
 
+// 2) 外壳标记 + shim（标记与 shim 独立幂等，避免只补其中一个）
 const headMatch = html.match(/<head[^>]*>/i);
 if (!headMatch) {
   console.error(`inject-web-polyfill: ${indexPath} 里找不到 <head>`);
   process.exit(1);
 }
-const insertAt = headMatch.index + headMatch[0].length;
-const patched = `${html.slice(0, insertAt)}\n${POLYFILL}${html.slice(insertAt)}`;
+if (!html.includes(FLAG)) {
+  const insertAt = headMatch.index + headMatch[0].length;
+  html = `${html.slice(0, insertAt)}\n<script>${FLAG}</script>${html.slice(insertAt)}`;
+}
+if (!html.includes(`id="${MARKER}"`)) {
+  const head = html.match(/<head[^>]*>/i);
+  const insertAt = head.index + head[0].length;
+  html = `${html.slice(0, insertAt)}\n${POLYFILL}${html.slice(insertAt)}`;
+}
 
-await writeFile(indexPath, patched);
+if (html !== original) {
+  await writeFile(indexPath, html);
+}
 
-// 校验：polyfill 必须排在所有 type=module 脚本之前
-const polyfillAt = patched.indexOf(`id="${MARKER}"`);
-const firstModuleAt = patched.search(/<script[^>]*type="module"/i);
-if (firstModuleAt !== -1 && polyfillAt > firstModuleAt) {
-  console.error("inject-web-polyfill: 注入位置晚于 module 脚本，执行顺序无保证");
+// 校验：shim 必须排在所有 type=module 脚本之前
+const polyfillAt = html.indexOf(`id="${MARKER}"`);
+const firstModuleAt = html.search(/<script[^>]*type="module"/i);
+if (polyfillAt === -1 || (firstModuleAt !== -1 && polyfillAt > firstModuleAt)) {
+  console.error("inject-web-polyfill: shim 未注入或位置晚于 module 脚本，执行顺序无保证");
   process.exit(1);
 }
-console.log("inject-web-polyfill: 已注入 ES2023 shims");
+
+console.log(
+  html === original
+    ? "inject-web-polyfill: 已是最新，跳过"
+    : "inject-web-polyfill: 已注入 ES2023 shim 并关闭降级横幅",
+);

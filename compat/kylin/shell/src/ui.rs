@@ -60,10 +60,23 @@ struct LaunchInfo {
     port: u16,
     cookie: Option<(String, String)>,
     icon: Option<PathBuf>,
+    /// 是否保留系统标题栏。默认关闭：与 Tauri 版一致（lib.rs 对 linux 强制
+    /// set_decorations(false)），否则会出现用户看到的「多余窗口外框」。
+    decorated: bool,
 }
 
+const TITLEBAR_CSS: &str = "#dbx-titlebar { background-color: #12161f; }
+#dbx-titlebar button {
+  min-width: 34px; min-height: 24px; padding: 0 6px;
+  background: transparent; border: none; box-shadow: none;
+  color: #c8d0e0; font-size: 13px;
+}
+#dbx-titlebar button:hover { background-color: rgba(255,255,255,0.10); }
+#dbx-titlebar button#dbx-close:hover { background-color: #c0392b; color: #ffffff; }";
+
 pub fn run(icon: Option<PathBuf>, backend: Backend, smoke_out: Option<PathBuf>, hold_seconds: u32) -> i32 {
-    let launch = LaunchInfo { port: backend.port, cookie: backend.cookie_parts(), icon };
+    let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
+    let launch = LaunchInfo { port: backend.port, cookie: backend.cookie_parts(), icon, decorated };
 
     let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::empty());
     let backend_state = Rc::new(RefCell::new(Some(backend)));
@@ -220,9 +233,92 @@ fn build_window(app: &gtk::Application, launch: &LaunchInfo) -> (gtk::Applicatio
             eprintln!("[dbx-shell] 图标加载失败 {}: {error}", icon.display());
         }
     }
-    window.add(&webview);
+
+    if launch.decorated {
+        window.add(&webview);
+    } else {
+        // 无系统标题栏：自绘一条 30px 细栏（拖拽 + 最小化/最大化/关闭），
+        // 让内容像 Tauri 版一样铺满窗口。
+        install_titlebar_css();
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let titlebar = build_titlebar(app, &window);
+        container.pack_start(&titlebar, false, false, 0);
+        container.pack_start(&webview, true, true, 0);
+        window.set_decorated(false);
+        window.add(&container);
+    }
 
     (window, webview)
+}
+
+fn install_titlebar_css() {
+    let provider = gtk::CssProvider::new();
+    if let Err(error) = provider.load_from_data(TITLEBAR_CSS.as_bytes()) {
+        eprintln!("[dbx-shell] 标题栏样式加载失败: {error}");
+        return;
+    }
+    if let Some(screen) = gtk::gdk::Screen::default() {
+        gtk::StyleContext::add_provider_for_screen(&screen, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
+
+fn build_titlebar(app: &gtk::Application, window: &gtk::ApplicationWindow) -> gtk::Box {
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    bar.set_widget_name("dbx-titlebar");
+    bar.set_size_request(-1, 30);
+
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    bar.pack_start(&spacer, true, true, 0);
+
+    let minimize = titlebar_button("−", "dbx-min", "最小化");
+    let maximize = titlebar_button("□", "dbx-max", "最大化/还原");
+    let close = titlebar_button("✕", "dbx-close", "关闭");
+
+    {
+        let window = window.clone();
+        minimize.connect_clicked(move |_| window.iconify());
+    }
+    {
+        let window = window.clone();
+        maximize.connect_clicked(move |_| {
+            if window.is_maximized() {
+                window.unmaximize();
+            } else {
+                window.maximize();
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        close.connect_clicked(move |_| app.quit());
+    }
+
+    bar.pack_start(&minimize, false, false, 0);
+    bar.pack_start(&maximize, false, false, 0);
+    bar.pack_start(&close, false, false, 0);
+
+    // 整条栏都是拖拽区（GTK3 没有 CSD 时由应用负责移动窗口）。
+    bar.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+    let window_for_drag = window.clone();
+    bar.connect_button_press_event(move |_, event| {
+        if event.button() == 1 {
+            let (root_x, root_y) = event.root();
+            window_for_drag.begin_move_drag(1, root_x as i32, root_y as i32, event.time());
+        }
+        glib::signal::Inhibit(false)
+    });
+
+    bar
+}
+
+fn titlebar_button(label: &str, name: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    button.set_widget_name(name);
+    button.set_relief(gtk::ReliefStyle::None);
+    button.set_tooltip_text(Some(tooltip));
+    button.set_focus_on_click(false);
+    button
 }
 
 fn attach_ui_smoke(
