@@ -150,6 +150,8 @@ impl Backend {
             .env("DBX_PORT", port.to_string())
             .env("DBX_BIND_ADDR", "127.0.0.1")
             .env("DBX_PASSWORD", password)
+            .env("no_proxy", "127.0.0.1,localhost,::1")
+            .env("NO_PROXY", "127.0.0.1,localhost,::1")
             .env_remove("DBX_DISABLE_PASSWORD")
             .env("HOME", std::env::var_os("HOME").unwrap_or_default())
             // 不设 current_dir：std 会为此引用 glibc 2.29 的 addchdir_np，

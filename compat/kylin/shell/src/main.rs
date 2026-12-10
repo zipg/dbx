@@ -129,6 +129,10 @@ fn real_main() -> i32 {
         return 0;
     }
 
+    render::log(
+        &paths.data_dir,
+        &format!("后端就绪 port={} 用时={}ms 数据目录={}", backend.port, startup_ms, paths.data_dir.display()),
+    );
     eprintln!(
         "[dbx-shell] 后端就绪 http://127.0.0.1:{}（{} ms），数据目录 {}",
         backend.port,

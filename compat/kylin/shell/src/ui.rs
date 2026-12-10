@@ -14,8 +14,8 @@ use glib::Cast;
 use gtk::prelude::*;
 use webkit2gtk::{
     CookieManager, CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
-    PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt, URIRequestExt, WebContext,
-    WebContextExt, WebView, WebViewExt,
+    NetworkProxyMode, PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt, URIRequestExt,
+    WebContext, WebContextExt, WebContextExtManual, WebView, WebViewExt,
 };
 
 use crate::backend::Backend;
@@ -165,6 +165,10 @@ fn build_window(
     watchdog: bool,
 ) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
+    // 桌面环境常配了系统代理（UOS/麒麟自带），WebKit 默认会用代理去连本地后端，
+    // 结果就是窗口出来了但页面永远加载不出来（白屏）。这里显式禁用。
+    context.set_network_proxy_settings(NetworkProxyMode::NoProxy, None);
+    crate::render::log(&data_dir, "WebKit 代理模式：NoProxy（忽略系统代理）");
 
     let cookie_manager = context.cookie_manager();
     if let (Some((name, value)), Some(manager)) = (&launch.cookie, &cookie_manager) {
