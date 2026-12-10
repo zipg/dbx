@@ -128,6 +128,64 @@ const RULES = [
     from: 'v-if="!isDesktop && updateInfo?.update_available"',
     to: 'v-if="!isDesktop && !isEmbeddedShell && updateInfo?.update_available"',
   },
+  // 壳内启用边缘拖拽调整大小（官方 Tauri 版用同一套组件 + startResizeDragging）
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-resize-handles",
+    from: '<LinuxResizeHandles v-if="drawLinuxFloatingFrame" />',
+    to: '<LinuxResizeHandles v-if="drawLinuxFloatingFrame || isEmbeddedShell" />',
+  },
+  {
+    file: "apps/desktop/src/components/layout/LinuxResizeHandles.vue",
+    name: "shell-resize-geometry",
+    from: "const MARGIN = 20;",
+    to:
+      "const SHELL_BRIDGE = (window as unknown as { __DBX_SHELL__?: { resize?: (direction: string) => void } }).__DBX_SHELL__;\n" +
+      "// 壳内没有 Tauri 的透明外扩边距，把手直接贴在真实窗口边缘\n" +
+      "const MARGIN = SHELL_BRIDGE ? 0 : 20;",
+  },
+  {
+    file: "apps/desktop/src/components/layout/LinuxResizeHandles.vue",
+    name: "shell-resize-action",
+    from: `async function startResize(direction: ResizeDirection, event: MouseEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().startResizeDragging(direction);
+}`,
+    to: `async function startResize(direction: ResizeDirection, event: MouseEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  if (SHELL_BRIDGE?.resize) {
+    SHELL_BRIDGE.resize(direction);
+    return;
+  }
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().startResizeDragging(direction);
+}`,
+  },
+  // 壳内把 MCP stdio 面板当作桌面端（它本来就是桌面能力），并隐藏「安全」页
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-is-embedded-const",
+    from: "const mcpTransportTab = ref<McpTransportTab>(\"stdio\");",
+    to:
+      "const mcpTransportTab = ref<McpTransportTab>(\"stdio\");\n" +
+      "// 桌面外壳：MCP stdio 属于桌面能力，安全页在本壳内无意义（口令由外壳托管）\n" +
+      "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
+  },
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-mcp-stdio-panel",
+    from: 'v-if="!isWeb && mcpManagementTab === \'access\' && mcpTransportTab === \'stdio\'"',
+    to: 'v-if="(!isWeb || isEmbeddedShell) && mcpManagementTab === \'access\' && mcpTransportTab === \'stdio\'"',
+  },
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-hide-security-tab",
+    from: '...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),',
+    to: '...((isWeb && !isEmbeddedShell) ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),',
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",

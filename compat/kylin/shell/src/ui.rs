@@ -82,6 +82,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     minimize: function () { post("minimize"); },
     toggleMaximize: function () { post("maximize"); },
     close: function () { post("close"); },
+    resize: function (direction) { post("resize:" + String(direction)); },
   };
   document.addEventListener(
     "mousedown",
@@ -242,6 +243,24 @@ fn build_window(
                     }
                 }
                 "close" => app_for_bridge.quit(),
+                other if other.starts_with("resize:") => {
+                    let edge = match other.trim_start_matches("resize:") {
+                        "North" => Some(gtk::gdk::WindowEdge::North),
+                        "South" => Some(gtk::gdk::WindowEdge::South),
+                        "West" => Some(gtk::gdk::WindowEdge::West),
+                        "East" => Some(gtk::gdk::WindowEdge::East),
+                        "NorthWest" => Some(gtk::gdk::WindowEdge::NorthWest),
+                        "NorthEast" => Some(gtk::gdk::WindowEdge::NorthEast),
+                        "SouthWest" => Some(gtk::gdk::WindowEdge::SouthWest),
+                        "SouthEast" => Some(gtk::gdk::WindowEdge::SouthEast),
+                        _ => None,
+                    };
+                    if let Some(edge) = edge {
+                        // 1 = 左键；坐标取当前指针位置，GTK 会接管后续拖动。
+                        let (x, y) = gtk::gdk::Device::default().map(|device| device.position()).unwrap_or((0, 0));
+                        window_for_bridge.begin_resize_drag(edge, 1, x.round() as i32, y.round() as i32, gtk::current_event_time());
+                    }
+                }
                 other => {
                     if let Some(rest) = other.strip_prefix("drag:") {
                         let mut parts = rest.split(':');
