@@ -84,6 +84,50 @@ const RULES = [
     await api.requestAppClose();
   }`,
   },
+  // 暴露 isEmbeddedShell，供工具栏/更新弹窗判断「壳内不该出现的 web 元素」
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "expose-is-embedded-shell",
+    from: "  const showControls = shouldShowWindowControls(isMac, isDesktop || Boolean(shellBridge));",
+    to:
+      "  const showControls = shouldShowWindowControls(isMac, isDesktop || Boolean(shellBridge));\n" +
+      "  const isEmbeddedShell = Boolean(shellBridge);",
+  },
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "return-is-embedded-shell",
+    from: "  return {\n    isMac,\n    isDesktop,",
+    to: "  return {\n    isMac,\n    isDesktop,\n    isEmbeddedShell,",
+  },
+  // 左上的 DBX 品牌图标（web 版独有）
+  {
+    file: "apps/desktop/src/components/layout/AppToolbar.vue",
+    name: "shell-hide-brand",
+    from: 'v-if="!isDesktop && webLogoPosition === \'left\'"',
+    to: 'v-if="!isDesktop && !isEmbeddedShell && webLogoPosition === \'left\'"',
+  },
+  {
+    file: "apps/desktop/src/components/layout/AppToolbar.vue",
+    name: "shell-toolbar-destructure",
+    from: "const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();",
+    to: "const { isMac, isDesktop, isEmbeddedShell, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();",
+  },
+  // 更新弹窗里的 Docker 提示（壳内没有 docker 部署概念）
+  {
+    file: "apps/desktop/src/components/layout/UpdateDialog.vue",
+    name: "shell-define-is-embedded-shell",
+    from: "import { computed, ref, watch } from \"vue\";",
+    to:
+      "import { computed, ref, watch } from \"vue\";\n" +
+      "// 桌面外壳注入的标记：壳内不展示 docker 部署相关的更新提示\n" +
+      "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
+  },
+  {
+    file: "apps/desktop/src/components/layout/UpdateDialog.vue",
+    name: "shell-hide-docker-hint",
+    from: 'v-if="!isDesktop && updateInfo?.update_available"',
+    to: 'v-if="!isDesktop && !isEmbeddedShell && updateInfo?.update_available"',
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",

@@ -88,7 +88,11 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     function (event) {
       if (event.button !== 0) { return; }
       var target = event.target;
-      var region = target && target.closest ? target.closest("[data-tauri-drag-region]") : null;
+      if (!target || !target.closest) { return; }
+      // 工具栏整体是 drag region，按钮/输入框都在里面：命中交互元素时必须放行，
+      // 否则 begin_move_drag 抢走指针，点击事件永远到不了按钮。
+      if (target.closest("button, a, input, select, textarea, label, summary, [role=\"button\"], [role=\"menuitem\"], [data-slot=\"button\"]")) { return; }
+      var region = target.closest("[data-tauri-drag-region]");
       if (!region) { return; }
       post("drag:" + Math.round(event.screenX) + ":" + Math.round(event.screenY));
     },
