@@ -45,10 +45,43 @@ fn print_help() {
     );
 }
 
+/// 命令行参数 → 打开目标：`dbx://` 深链原样透传，文件路径则读好内容。
+pub fn open_target_from_arg(raw: &str) -> Option<serde_json::Value> {
+    if raw.starts_with("dbx://") {
+        return Some(serde_json::json!({ "kind": "url", "url": raw }));
+    }
+    read_file_target(raw)
+}
+
+/// 把命令行里的文件路径读成前端可直接打开的目标（大小上限 32MB，非 UTF-8 用有损替换）。
+fn read_file_target(raw: &str) -> Option<serde_json::Value> {
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    let path = PathBuf::from(raw);
+    if !path.is_file() {
+        return None;
+    }
+    let metadata = std::fs::metadata(&path).ok()?;
+    if metadata.len() > MAX_BYTES {
+        eprintln!("[dbx-shell] 文件过大，跳过: {}", path.display());
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    let content = String::from_utf8_lossy(&bytes).to_string();
+    let name = path.file_name().map(|value| value.to_string_lossy().to_string()).unwrap_or_default();
+    Some(serde_json::json!({
+        "kind": "file",
+        "path": path.display().to_string(),
+        "name": name,
+        "content": content,
+    }))
+}
+
 fn real_main() -> i32 {
     let mut smoke_backend = false;
     let mut smoke_ui: Option<PathBuf> = None;
     let mut hold_seconds: u32 = 0;
+    // 待打开的目标：.sql/.db 文件（壳读好内容）与 dbx:// 深链
+    let mut open_targets: Vec<serde_json::Value> = Vec::new();
     let mut force_safe_render = false;
     let mut verbose = std::env::var_os("DBX_SHELL_VERBOSE").is_some();
 
@@ -74,9 +107,11 @@ fn real_main() -> i32 {
                 return 0;
             }
             other => {
-                // `dbx://` 深链与命令行传入的 .sql 文件当前不参与启动流程，
-                // 保持安静以免污染桌面启动器日志。
-                eprintln!("[dbx-shell] 忽略参数: {other}");
+                if let Some(target) = open_target_from_arg(&other) {
+                    open_targets.push(target);
+                } else {
+                    eprintln!("[dbx-shell] 忽略参数: {other}");
+                }
             }
         }
     }
@@ -140,5 +175,5 @@ fn real_main() -> i32 {
         paths.data_dir.display()
     );
 
-    ui::run(paths.icon.clone(), backend, smoke_ui, hold_seconds, paths.data_dir.clone())
+    ui::run(paths.icon.clone(), backend, smoke_ui, hold_seconds, paths.data_dir.clone(), open_targets)
 }

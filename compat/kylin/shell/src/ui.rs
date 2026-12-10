@@ -120,7 +120,10 @@ pub fn run(
     smoke_out: Option<PathBuf>,
     hold_seconds: u32,
     data_dir: PathBuf,
+    open_targets: Vec<serde_json::Value>,
 ) -> i32 {
+    // 待打开目标：启动参数 + 二次启动转发进来的，统一个队列，页面加载完成后逐个派发。
+    let pending = Rc::new(RefCell::new(open_targets));
     // 默认既不要系统标题栏，也不要自绘条：窗口控件由前端渲染（与官方 Tauri 版一致）。
     // 需要排障时可用 DBX_SHELL_TITLEBAR=1 换回自绘条，或 DBX_SHELL_DECORATED=1 换回系统标题栏。
     let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
@@ -134,7 +137,20 @@ pub fn run(
         decorated,
     };
 
-    let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::empty());
+    let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
+    {
+        let pending = pending.clone();
+        app.connect_command_line(move |app, command_line| {
+            for arg in command_line.arguments().iter().skip(1) {
+                let arg = arg.to_string();
+                if let Some(target) = crate::open_target_from_arg(&arg) {
+                    pending.borrow_mut().push(target);
+                }
+            }
+            app.activate();
+            0
+        });
+    }
     let backend_state = Rc::new(RefCell::new(Some(backend)));
     let smoke_state = Rc::new(RefCell::new(smoke_out));
     let launch_state = Rc::new(launch);
@@ -156,7 +172,7 @@ pub fn run(
             let launch = launch_state.clone();
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
-            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog);
+            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, pending.clone());
             window.show_all();
 
             match smoke {
@@ -219,6 +235,7 @@ fn build_window(
     launch: &LaunchInfo,
     data_dir: Rc<PathBuf>,
     watchdog: bool,
+    pending_for_targets: Rc<RefCell<Vec<serde_json::Value>>>,
 ) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
     // 桌面环境常配了系统代理（UOS/麒麟自带），WebKit 默认会用代理去连本地后端，
@@ -388,6 +405,8 @@ fn build_window(
         window.add(&container);
     }
 
+    attach_open_target_dispatcher(&webview, pending_for_targets);
+
     if watchdog && !crate::render::safe_render_marker_present(&data_dir) {
         attach_blank_screen_watchdog(&window, &webview, app.clone(), data_dir.clone());
     }
@@ -511,6 +530,31 @@ fn attach_blank_screen_watchdog(
             });
         });
     }));
+}
+
+/// 页面每次加载完成后，把待打开目标逐个塞给前端（前端监听 dbx-shell-open-target）。
+fn attach_open_target_dispatcher(webview: &WebView, pending: Rc<RefCell<Vec<serde_json::Value>>>) {
+    let webview_for_load = webview.clone();
+    webview.connect_load_changed(move |_, event| {
+        if event != webkit2gtk::LoadEvent::Finished {
+            return;
+        }
+        loop {
+            let target = pending.borrow_mut().pop();
+            let Some(target) = target else { break };
+            let payload = match serde_json::to_string(&target) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    eprintln!("[dbx-shell] 打开目标序列化失败: {error}");
+                    continue;
+                }
+            };
+            let script = format!(
+                "window.__dbxPendingOpen = {payload}; window.dispatchEvent(new Event('dbx-shell-open-target'));"
+            );
+            webview_for_load.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
+        }
+    });
 }
 
 fn inject_cookie(manager: &CookieManager, name: &str, value: &str) {
