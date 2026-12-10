@@ -10,8 +10,11 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// 构建标识：每次发版手动递增，方便从用户日志里确认到底跑的是哪一版。
-pub const BUILD_TAG: &str = "r9";
+/// 构建标识：由 CI 注入（`DBX_SHELL_BUILD=<release-tag>`），从日志/`--version` 就能确认用户跑的是哪一版。
+pub const BUILD_TAG: &str = match option_env!("DBX_SHELL_BUILD") {
+    Some(tag) => tag,
+    None => "dev",
+};
 
 /// 软件渲染兜底要设的变量。用户自己设过的值优先（不覆盖）。
 const SAFE_RENDER_ENV: &[(&str, &str)] = &[
