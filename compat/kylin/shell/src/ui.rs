@@ -1,0 +1,723 @@
+//! GTK3 + WebKitGTK 4.0 窗口层。
+//!
+//! 只做四件事：预置会话 cookie、加载回环地址、把外链交给系统浏览器、把下载
+//! 交给 GTK 文件对话框。`--ui-smoke` 的真渲染探针结果通过 `document.title`
+//! 回传（不依赖 javascriptcore 绑定），截图由 CI 侧的 X11 抓屏完成。
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gio::prelude::*;
+use glib::Cast;
+use gtk::prelude::*;
+use webkit2gtk::{
+    CookieManager, CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
+    NetworkProxyMode, PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt, URIRequestExt,
+    UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext,
+    WebContextExt, WebContextExtManual, WebView, WebViewExt,
+};
+
+use crate::backend::Backend;
+
+/// 渲染探针（ES5，兼容 JSC 2.38）。结果写进 `document.title` 供外壳读取。
+const PROBE_JS: &str = r#"(function () {
+  try {
+    var state = window.__dbxSmoke || { errors: [], rejections: [] };
+    var root = document.getElementById('app') || document.body || document.documentElement;
+    document.title = JSON.stringify({
+      url: String(location.href),
+      readyState: String(document.readyState || ''),
+      elements: document.getElementsByTagName('*').length,
+      appChildren: root ? root.getElementsByTagName('*').length : 0,
+      passwordInputs: document.querySelectorAll('input[type=password]').length,
+      errors: (state.errors || []).slice(0, 5),
+      rejections: (state.rejections || []).slice(0, 5)
+    });
+  } catch (error) {
+    document.title = JSON.stringify({ fatal: String(error) });
+  }
+})();"#;
+
+/// 轻量错误收集器：页面加载完成后注入，捕获首屏之后的运行时错误。
+const ERROR_COLLECTOR_JS: &str = r#"(function () {
+  if (window.__dbxSmoke) { return; }
+  window.__dbxSmoke = { errors: [], rejections: [] };
+  window.addEventListener('error', function (event) {
+    try {
+      var target = event && event.target;
+      var detail = (event && event.message) || (target && target.tagName) || (event && event.type) || 'error';
+      window.__dbxSmoke.errors.push(String(detail));
+    } catch (ignored) {}
+  }, true);
+  window.addEventListener('unhandledrejection', function (event) {
+    try { window.__dbxSmoke.rejections.push(String(event.reason)); } catch (ignored) {}
+  });
+})();"#;
+
+#[derive(Clone)]
+struct LaunchInfo {
+    port: u16,
+    cookie: Option<(String, String)>,
+    icon: Option<PathBuf>,
+    /// 一次性口令：会话失效（用户点了退出登录 / 后端重启）时用来兜底重新登录。
+    password: String,
+    /// 是否画自绘标题栏（DBX_SHELL_TITLEBAR=1 时才画，默认 0 标题栏）。
+    titlebar: bool,
+    /// 是否保留系统标题栏。默认关闭：与 Tauri 版一致（lib.rs 对 linux 强制
+    /// set_decorations(false)），否则会出现用户看到的「多余窗口外框」。
+    decorated: bool,
+}
+
+/// 注入到每个文档最前面的外壳桥：窗口按钮与拖拽转成 WebKit 消息，由 GTK 执行。
+/// 官方 Tauri 版在 Linux 上就是「无系统标题栏 + 前端自绘按钮」，这里等价实现。
+const SHELL_BRIDGE_JS: &str = r#"(function () {
+  if (window.__DBX_SHELL__) { return; }
+  function post(message) {
+    try { window.webkit.messageHandlers.dbxShell.postMessage(message); } catch (ignored) {}
+  }
+  window.__DBX_SHELL__ = {
+    isShell: true,
+    minimize: function () { post("minimize"); },
+    toggleMaximize: function () { post("maximize"); },
+    close: function () { post("close"); },
+    resize: function (direction) {
+      var pointer = window.__dbxPointer || { x: 0, y: 0 };
+      post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
+    },
+  };
+  document.addEventListener(
+    "mousedown",
+    function (event) {
+      if (event.button !== 0) { return; }
+      try { window.__dbxPointer = { x: Math.round(event.screenX), y: Math.round(event.screenY) }; } catch (ignored) {}
+      var target = event.target;
+      if (!target || !target.closest) { return; }
+      // 工具栏整体是 drag region，按钮/输入框都在里面：命中交互元素时必须放行，
+      // 否则 begin_move_drag 抢走指针，点击事件永远到不了按钮。
+      if (target.closest("button, a, input, select, textarea, label, summary, [role=\"button\"], [role=\"menuitem\"], [data-slot=\"button\"]")) { return; }
+      var region = target.closest("[data-tauri-drag-region]");
+      if (!region) { return; }
+      post("drag:" + Math.round(event.screenX) + ":" + Math.round(event.screenY));
+    },
+    true,
+  );
+})();"#;
+
+const TITLEBAR_CSS: &str = "#dbx-titlebar { background-color: #12161f; }
+#dbx-titlebar button {
+  min-width: 34px; min-height: 24px; padding: 0 6px;
+  background: transparent; border: none; box-shadow: none;
+  color: #c8d0e0; font-size: 13px;
+}
+#dbx-titlebar button:hover { background-color: rgba(255,255,255,0.10); }
+#dbx-titlebar button#dbx-close:hover { background-color: #c0392b; color: #ffffff; }";
+
+pub fn run(
+    icon: Option<PathBuf>,
+    backend: Backend,
+    smoke_out: Option<PathBuf>,
+    hold_seconds: u32,
+    data_dir: PathBuf,
+) -> i32 {
+    // 默认既不要系统标题栏，也不要自绘条：窗口控件由前端渲染（与官方 Tauri 版一致）。
+    // 需要排障时可用 DBX_SHELL_TITLEBAR=1 换回自绘条，或 DBX_SHELL_DECORATED=1 换回系统标题栏。
+    let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
+    let titlebar = std::env::var("DBX_SHELL_TITLEBAR").map(|value| value == "1").unwrap_or(false);
+    let launch = LaunchInfo {
+        port: backend.port,
+        cookie: backend.cookie_parts(),
+        icon,
+        password: backend.password.clone(),
+        titlebar,
+        decorated,
+    };
+
+    let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::empty());
+    let backend_state = Rc::new(RefCell::new(Some(backend)));
+    let smoke_state = Rc::new(RefCell::new(smoke_out));
+    let launch_state = Rc::new(launch);
+    let smoke_result: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
+    let data_dir = Rc::new(data_dir);
+
+    {
+        let smoke_state = smoke_state.clone();
+        let launch_state = launch_state.clone();
+        let smoke_result_for_ui = smoke_result.clone();
+        app.connect_activate(move |app| {
+            if let Some(window) = app.windows().first() {
+                crate::render::log(&data_dir, "已有实例在运行：激活现有窗口（本次进程不生效任何参数）");
+                eprintln!("[dbx-shell] 已有实例在运行，已激活现有窗口");
+                window.present();
+                return;
+            }
+            crate::render::log(&data_dir, &format!("创建主窗口 pid={}", std::process::id()));
+            let launch = launch_state.clone();
+            let smoke = smoke_state.borrow_mut().take();
+            let watchdog = smoke.is_none();
+            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog);
+            window.show_all();
+
+            match smoke {
+                Some(out_dir) => {
+                    attach_ui_smoke(&webview, &out_dir, hold_seconds, smoke_result_for_ui.clone(), app.clone())
+                }
+                None => {
+                    let app = app.clone();
+                    window.connect_delete_event(move |_, _| {
+                        app.quit();
+                        glib::signal::Inhibit(false)
+                    });
+                }
+            }
+
+            webview.load_uri(&format!("http://127.0.0.1:{}/", launch.port));
+        });
+    }
+
+    let state_for_shutdown = backend_state.clone();
+    app.connect_shutdown(move |_| {
+        if let Ok(mut guard) = state_for_shutdown.try_borrow_mut() {
+            if let Some(mut backend) = guard.take() {
+                backend.shutdown();
+            }
+        }
+    });
+
+    // 不要把外壳自己的参数交给 GApplication：它会把未知选项当错误退出。
+    let exit_code = app.run_with_args(&["dbx-desktop"]);
+    if let Ok(mut guard) = backend_state.try_borrow_mut() {
+        if let Some(mut backend) = guard.take() {
+            backend.shutdown();
+        }
+    }
+    let smoke_outcome = smoke_result.borrow().to_owned();
+    match smoke_outcome {
+        Some(true) => 0,
+        Some(false) => 1,
+        None => exit_code,
+    }
+}
+
+fn build_window(
+    app: &gtk::Application,
+    launch: &LaunchInfo,
+    data_dir: Rc<PathBuf>,
+    watchdog: bool,
+) -> (gtk::ApplicationWindow, WebView) {
+    let context = WebContext::new();
+    // 桌面环境常配了系统代理（UOS/麒麟自带），WebKit 默认会用代理去连本地后端，
+    // 结果就是窗口出来了但页面永远加载不出来（白屏）。这里显式禁用。
+    context.set_network_proxy_settings(NetworkProxyMode::NoProxy, None);
+    crate::render::log(&data_dir, "WebKit 代理模式：NoProxy（忽略系统代理）");
+
+    let cookie_manager = context.cookie_manager();
+    if let (Some((name, value)), Some(manager)) = (&launch.cookie, &cookie_manager) {
+        inject_cookie(manager, name, value);
+    }
+
+    let window = gtk::ApplicationWindow::new(app);
+    window.set_title("DBX");
+    window.set_default_size(1400, 880);
+    window.set_size_request(960, 620);
+
+    let webview = WebView::with_context(&context);
+    if let Some(ucm) = webview.user_content_manager() {
+        ucm.register_script_message_handler("dbxShell");
+        ucm.add_script(&UserScript::new(
+            SHELL_BRIDGE_JS,
+            UserContentInjectedFrames::AllFrames,
+            UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        ));
+        let window_for_bridge = window.clone();
+        let app_for_bridge = app.clone();
+        ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
+            // JSC 的 Value 用 Display 取字符串（to_str 在 ValueExt trait 里，且未被 re-export）
+            let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
+            match message.as_str() {
+                "minimize" => window_for_bridge.iconify(),
+                "maximize" => {
+                    if window_for_bridge.is_maximized() {
+                        window_for_bridge.unmaximize();
+                    } else {
+                        window_for_bridge.maximize();
+                    }
+                }
+                "close" => app_for_bridge.quit(),
+                other if other.starts_with("resize:") => {
+                    let mut parts = other.trim_start_matches("resize:").split(':');
+                    let direction = parts.next().unwrap_or_default();
+                    let x = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                    let y = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                    let edge = match direction {
+                        "North" => Some(gtk::gdk::WindowEdge::North),
+                        "South" => Some(gtk::gdk::WindowEdge::South),
+                        "West" => Some(gtk::gdk::WindowEdge::West),
+                        "East" => Some(gtk::gdk::WindowEdge::East),
+                        "NorthWest" => Some(gtk::gdk::WindowEdge::NorthWest),
+                        "NorthEast" => Some(gtk::gdk::WindowEdge::NorthEast),
+                        "SouthWest" => Some(gtk::gdk::WindowEdge::SouthWest),
+                        "SouthEast" => Some(gtk::gdk::WindowEdge::SouthEast),
+                        _ => None,
+                    };
+                    if let Some(edge) = edge {
+                        // 1 = 左键；坐标来自前端 mousedown 的 screenX/Y，GTK 接管后续拖动。
+                        window_for_bridge.begin_resize_drag(edge, 1, x, y, gtk::current_event_time());
+                    }
+                }
+                other => {
+                    if let Some(rest) = other.strip_prefix("drag:") {
+                        let mut parts = rest.split(':');
+                        let x = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                        let y = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                        window_for_bridge.begin_move_drag(1, x, y, gtk::current_event_time());
+                    }
+                }
+            }
+        });
+    }
+    attach_render_diagnostics(&webview, data_dir.clone());
+    if let Some(manager) = &cookie_manager {
+        // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
+        watch_login_redirect(&webview, manager.clone(), launch);
+    }
+    if let Some(settings) = WebViewExt::settings(&webview) {
+        settings.set_enable_webgl(true);
+        settings.set_enable_smooth_scrolling(true);
+        settings.set_enable_page_cache(false);
+    }
+
+    let origin = format!("http://127.0.0.1:{}", launch.port);
+    {
+        let origin = origin.clone();
+        webview.connect_decide_policy(move |_, decision, decision_type| {
+            if decision_type != PolicyDecisionType::NavigationAction {
+                return false;
+            }
+            let Some(navigation) = decision.downcast_ref::<NavigationPolicyDecision>() else {
+                return false;
+            };
+            let Some(action) = navigation.navigation_action() else {
+                return false;
+            };
+            if action.navigation_type() != NavigationType::LinkClicked {
+                return false;
+            }
+            let Some(uri) = action.request().and_then(|request| request.uri()) else {
+                return false;
+            };
+            if uri.starts_with(&origin) {
+                return false;
+            }
+            if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
+                eprintln!("[dbx-shell] 无法用系统浏览器打开 {uri}: {error}");
+            }
+            decision.ignore();
+            true
+        });
+    }
+
+    context.connect_download_started(|_, download| {
+        download.connect_decide_destination(|download, suggested| {
+            let dialog = gtk::FileChooserNative::new(
+                Some("保存文件 - DBX"),
+                None::<&gtk::Window>,
+                gtk::FileChooserAction::Save,
+                Some("保存"),
+                Some("取消"),
+            );
+            dialog.set_current_name(suggested);
+            dialog.set_do_overwrite_confirmation(true);
+            let accepted = dialog.run() == gtk::ResponseType::Accept;
+            let chosen = dialog.filename();
+            dialog.hide();
+            match (accepted, chosen) {
+                (true, Some(path)) => {
+                    download.set_destination(&format!("file://{}", path.to_string_lossy()));
+                    true
+                }
+                _ => {
+                    download.cancel();
+                    false
+                }
+            }
+        });
+    });
+
+    webview.connect_load_failed(|_, _event, uri, error| {
+        eprintln!("[dbx-shell] 页面加载失败 {uri}: {error}");
+        false
+    });
+
+    if let Some(icon) = &launch.icon {
+        if let Err(error) = window.set_icon_from_file(icon) {
+            eprintln!("[dbx-shell] 图标加载失败 {}: {error}", icon.display());
+        }
+    }
+
+    if launch.decorated {
+        window.add(&webview);
+    } else if !launch.titlebar {
+        // 0 标题栏：内容铺满，窗口按钮在应用工具栏里（见 SHELL_BRIDGE_JS）。
+        window.set_decorated(false);
+        window.add(&webview);
+    } else {
+        install_titlebar_css();
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let titlebar = build_titlebar(app, &window);
+        container.pack_start(&titlebar, false, false, 0);
+        container.pack_start(&webview, true, true, 0);
+        window.set_decorated(false);
+        window.add(&container);
+    }
+
+    if watchdog && !crate::render::safe_render_marker_present(&data_dir) {
+        attach_blank_screen_watchdog(&window, &webview, app.clone(), data_dir.clone());
+    }
+
+    (window, webview)
+}
+
+/// WebProcess 崩溃（GPU/沙箱问题最常见的表现）时记日志并留下软件渲染标记，下次启动自动兜底。
+fn attach_render_diagnostics(webview: &WebView, data_dir: Rc<PathBuf>) {
+    {
+        let data_dir = data_dir.clone();
+        webview.connect_load_changed(move |_, event| {
+            if event == webkit2gtk::LoadEvent::Started || event == webkit2gtk::LoadEvent::Finished {
+                crate::render::log(&data_dir, &format!("页面加载事件：{event:?}"));
+            }
+        });
+    }
+    {
+        let data_dir = data_dir.clone();
+        webview.connect_load_failed(move |_, _event, uri, error| {
+            crate::render::log(&data_dir, &format!("页面加载失败 {uri}: {error}"));
+            eprintln!("[dbx-shell] 页面加载失败 {uri}: {error}");
+            false
+        });
+    }
+    let already = Rc::new(RefCell::new(false));
+    webview.connect_web_process_terminated(move |_, reason| {
+        crate::render::log(&data_dir, &format!("WebProcess 终止：{reason:?}"));
+        eprintln!("[dbx-shell] WebProcess 终止：{reason:?}");
+        if !*already.borrow() {
+            *already.borrow_mut() = true;
+            crate::render::mark_safe_render(&data_dir, &format!("WebProcess 终止（{reason:?}）"));
+        }
+    });
+}
+
+/// 白屏看门狗：加载完成 10s 后探一次 DOM，元素数过少就判为白屏，
+/// 写入软件渲染标记、提示用户重启，而不是让用户对着白窗口。
+fn attach_blank_screen_watchdog(
+    window: &gtk::ApplicationWindow,
+    webview: &WebView,
+    app: gtk::Application,
+    data_dir: Rc<PathBuf>,
+) {
+    let window = window.clone();
+    let probe_done = Rc::new(RefCell::new(false));
+    {
+        // 绝对兜底：窗口建好 20s 内既没探到结果、也没报加载失败，就按白屏处理。
+        let probe_done = probe_done.clone();
+        let window = window.clone();
+        let app = app.clone();
+        let data_dir = data_dir.clone();
+        glib::timeout_add_seconds_local_once(20, move || {
+            if *probe_done.borrow() {
+                return;
+            }
+            *probe_done.borrow_mut() = true;
+            crate::render::log(&data_dir, "20s 内未完成加载/探针（疑似卡在白屏）");
+            crate::render::mark_safe_render(&data_dir, "20s 内页面未完成加载");
+            crate::render::write_report(&data_dir, "watchdog-timeout", None);
+            let dialog = gtk::MessageDialog::new(
+                Some(&window),
+                gtk::DialogFlags::empty(),
+                gtk::MessageType::Warning,
+                gtk::ButtonsType::Ok,
+                "DBX 启动超时（页面未完成加载）\n\n已记录诊断信息并切换为软件渲染模式，请重启重试。",
+            );
+            dialog.set_title("DBX");
+            dialog.run();
+            dialog.hide();
+            app.quit();
+        });
+    }
+    webview.connect_load_changed(glib::clone!(@strong app, @strong data_dir => move |webview, event| {
+        if event != webkit2gtk::LoadEvent::Finished {
+            return;
+        }
+        let webview = webview.clone();
+        let window = window.clone();
+        let app = app.clone();
+        let data_dir = data_dir.clone();
+        let probe_done = probe_done.clone();
+        glib::timeout_add_seconds_local_once(10, move || {
+            if *probe_done.borrow() {
+                return;
+            }
+            let original_title = webview.title().map(|title| title.to_string()).unwrap_or_default();
+            let restore_title = format!(
+                "(function(){{try{{document.title={};}}catch(e){{}}}})()",
+                serde_json::to_string(&original_title).unwrap_or_else(|_| "\"DBX\"".to_string())
+            );
+            let probe = r#"(function(){try{var root=document.getElementById('app')||document.body||document.documentElement;document.title=JSON.stringify({elements:document.getElementsByTagName('*').length,appChildren:root?root.getElementsByTagName('*').length:0,readyState:String(document.readyState||'')});}catch(e){document.title=JSON.stringify({fatal:String(e)});}})();"#;
+            webview.run_javascript(probe, None::<&gio::Cancellable>, |_| {});
+            let webview_for_read = webview.clone();
+            let probe_done = probe_done.clone();
+            glib::timeout_add_local(Duration::from_millis(600), move || {
+                let raw = webview_for_read.title().map(|title| title.to_string()).unwrap_or_default();
+                webview_for_read.run_javascript(&restore_title, None::<&gio::Cancellable>, |_| {});
+                let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+                *probe_done.borrow_mut() = true;
+                let elements = parsed.as_ref().and_then(|v| v.get("elements")).and_then(|v| v.as_u64()).unwrap_or(0);
+                crate::render::log(&data_dir, &format!("健康探针：{raw}"));
+                if elements >= 10 {
+                    crate::render::clear_safe_render_marker(&data_dir);
+                    return glib::Continue(false);
+                }
+                crate::render::mark_safe_render(&data_dir, "加载完成后 DOM 元素过少（疑似白屏）");
+                crate::render::write_report(&data_dir, &raw, None);
+                let dialog = gtk::MessageDialog::new(
+                    Some(&window),
+                    gtk::DialogFlags::empty(),
+                    gtk::MessageType::Warning,
+                    gtk::ButtonsType::Ok,
+                    "DBX 渲染异常（疑似白屏）\n\n已自动记录诊断信息并切换为软件渲染模式，\n请重启 DBX 后重试。",
+                );
+                dialog.set_title("DBX");
+                dialog.run();
+                dialog.hide();
+                app.quit();
+                glib::Continue(false)
+            });
+        });
+    }));
+}
+
+fn inject_cookie(manager: &CookieManager, name: &str, value: &str) {
+    let mut cookie = soup::Cookie::new(name, value, "127.0.0.1", "/", -1);
+    cookie.set_http_only(true);
+    cookie.set_secure(false);
+    manager.add_cookie(&mut cookie, None::<&gio::Cancellable>, |result| {
+        if let Err(error) = result {
+            eprintln!("[dbx-shell] 会话 cookie 写入失败: {error}");
+        }
+    });
+}
+
+/// 兜底：页面停在 /login 时自己用一次性口令重新登录，注入新 cookie 后刷新。
+/// 最多重试 3 次，避免口令被改（例如用户在后端里重置）导致死循环。
+fn watch_login_redirect(webview: &WebView, cookie_manager: CookieManager, launch: &LaunchInfo) {
+    let port = launch.port;
+    let password = launch.password.clone();
+    let attempts = Rc::new(RefCell::new(0u32));
+
+    webview.connect_load_changed(move |view, event| {
+        if event != webkit2gtk::LoadEvent::Finished {
+            return;
+        }
+        let uri = view.uri().map(|value| value.to_string()).unwrap_or_default();
+        if !uri.contains("/login") {
+            return;
+        }
+        if *attempts.borrow() >= 3 {
+            eprintln!("[dbx-shell] 会话仍无效，已重试 3 次；请重启应用");
+            return;
+        }
+        *attempts.borrow_mut() += 1;
+        eprintln!("[dbx-shell] 检测到登录页，自动重新登录（第 {} 次）", attempts.borrow());
+
+        let (sender, receiver) = std::sync::mpsc::channel::<Result<String, String>>();
+        let password = password.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(crate::backend::login_once(port, &password));
+        });
+
+        let view = view.clone();
+        let cookie_manager = cookie_manager.clone();
+        glib::timeout_add_local(Duration::from_millis(200), move || match receiver.try_recv() {
+            Ok(Ok(cookie)) => {
+                if let Some((name, value)) = cookie.split_once('=') {
+                    inject_cookie(&cookie_manager, name, value);
+                    view.reload();
+                }
+                glib::Continue(false)
+            }
+            Ok(Err(error)) => {
+                eprintln!("[dbx-shell] 自动重新登录失败: {error}");
+                glib::Continue(false)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::Continue(true),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::Continue(false),
+        });
+    });
+}
+
+fn install_titlebar_css() {
+    let provider = gtk::CssProvider::new();
+    if let Err(error) = provider.load_from_data(TITLEBAR_CSS.as_bytes()) {
+        eprintln!("[dbx-shell] 标题栏样式加载失败: {error}");
+        return;
+    }
+    if let Some(screen) = gtk::gdk::Screen::default() {
+        gtk::StyleContext::add_provider_for_screen(&screen, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
+
+fn build_titlebar(app: &gtk::Application, window: &gtk::ApplicationWindow) -> gtk::Box {
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    bar.set_widget_name("dbx-titlebar");
+    bar.set_size_request(-1, 30);
+
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    bar.pack_start(&spacer, true, true, 0);
+
+    let minimize = titlebar_button("−", "dbx-min", "最小化");
+    let maximize = titlebar_button("□", "dbx-max", "最大化/还原");
+    let close = titlebar_button("✕", "dbx-close", "关闭");
+
+    {
+        let window = window.clone();
+        minimize.connect_clicked(move |_| window.iconify());
+    }
+    {
+        let window = window.clone();
+        maximize.connect_clicked(move |_| {
+            if window.is_maximized() {
+                window.unmaximize();
+            } else {
+                window.maximize();
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        close.connect_clicked(move |_| app.quit());
+    }
+
+    bar.pack_start(&minimize, false, false, 0);
+    bar.pack_start(&maximize, false, false, 0);
+    bar.pack_start(&close, false, false, 0);
+
+    // 整条栏都是拖拽区（GTK3 没有 CSD 时由应用负责移动窗口）。
+    bar.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+    let window_for_drag = window.clone();
+    bar.connect_button_press_event(move |_, event| {
+        if event.button() == 1 {
+            let (root_x, root_y) = event.root();
+            window_for_drag.begin_move_drag(1, root_x as i32, root_y as i32, event.time());
+        }
+        glib::signal::Inhibit(false)
+    });
+
+    bar
+}
+
+fn titlebar_button(label: &str, name: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    button.set_widget_name(name);
+    button.set_relief(gtk::ReliefStyle::None);
+    button.set_tooltip_text(Some(tooltip));
+    button.set_focus_on_click(false);
+    button
+}
+
+fn attach_ui_smoke(
+    webview: &WebView,
+    out_dir: &Path,
+    hold_seconds: u32,
+    smoke_result: Rc<RefCell<Option<bool>>>,
+    app: gtk::Application,
+) {
+    let out_dir: PathBuf = out_dir.to_path_buf();
+    let webview = webview.clone();
+
+    {
+        let smoke_result = smoke_result.clone();
+        let out_dir = out_dir.clone();
+        let app = app.clone();
+        glib::timeout_add_seconds_local_once(45, move || {
+            if smoke_result.borrow().is_some() {
+                return;
+            }
+            *smoke_result.borrow_mut() = Some(false);
+            eprintln!("UI_SMOKE_TIMEOUT: 45s 内未完成探针（页面未加载完成？）");
+            let report = serde_json::json!({ "ok": false, "timeout": true });
+            let _ = std::fs::create_dir_all(&out_dir);
+            let _ = std::fs::write(out_dir.join("ui-smoke-report.json"), format!("{report:#}\n"));
+            app.quit();
+        });
+    }
+
+    webview.connect_load_changed(move |webview, event| {
+        if event != webkit2gtk::LoadEvent::Finished {
+            return;
+        }
+        let webview = webview.clone();
+        let out_dir = out_dir.clone();
+        let smoke_result = smoke_result.clone();
+        let app = app.clone();
+        let started = Instant::now();
+
+        // 首屏挂载与首轮接口请求需要时间；8s 后注入收集器并打点。
+        glib::timeout_add_seconds_local_once(8, move || {
+            webview.run_javascript(ERROR_COLLECTOR_JS, None::<&gio::Cancellable>, |_| {});
+            webview.run_javascript(PROBE_JS, None::<&gio::Cancellable>, |_| {});
+
+            let webview = webview.clone();
+            let out_dir = out_dir.clone();
+            let smoke_result = smoke_result.clone();
+            // 给 JSC 一点时间把 title 写回。
+            glib::timeout_add_local_once(Duration::from_millis(600), move || {
+                let raw_title = webview.title().map(|title| title.to_string()).unwrap_or_default();
+                let probe = serde_json::from_str::<serde_json::Value>(&raw_title)
+                    .unwrap_or_else(|_| serde_json::json!({ "fatal": format!("探针结果无法解析: {raw_title}") }));
+
+                let probe_ok = probe.get("fatal").is_none()
+                    && probe
+                        .get("errors")
+                        .and_then(|value| value.as_array())
+                        .map(|items| items.is_empty())
+                        .unwrap_or(false)
+                    && probe.get("elements").and_then(|value| value.as_u64()).unwrap_or(0) >= 10
+                    && probe.get("passwordInputs").and_then(|value| value.as_u64()).unwrap_or(1) == 0;
+
+                let report = serde_json::json!({
+                    "ok": probe_ok,
+                    "launchToProbeMs": started.elapsed().as_millis(),
+                    "probe": probe,
+                    "holdSeconds": hold_seconds,
+                });
+                let report_path = out_dir.join("ui-smoke-report.json");
+                if let Some(parent) = report_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&report_path, format!("{report:#}\n"));
+                println!("{report:#}");
+                *smoke_result.borrow_mut() = Some(probe_ok);
+
+                if probe_ok {
+                    println!("UI_SMOKE_PASS");
+                } else {
+                    eprintln!("UI_SMOKE_FAIL: {}", report_path.display());
+                }
+
+                if hold_seconds > 0 {
+                    // 给外部抓屏留出窗口存活时间。
+                    let app = app.clone();
+                    glib::timeout_add_seconds_local_once(hold_seconds, move || {
+                        app.quit();
+                    });
+                } else {
+                    app.quit();
+                }
+            });
+        });
+    });
+}

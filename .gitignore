@@ -112,3 +112,6 @@ dbx-devtest-connections.json
 /docs/TEST_ENVIRONMENTS.md
 .wrangler/
 spark-paimon-merge.bundle
+
+# Kylin 兼容构建产物
+dist-kylin/

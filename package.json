@@ -48,7 +48,13 @@
     "test:watch": "vitest",
     "preview": "vite preview --config apps/desktop/vite.config.ts",
     "tauri": "tauri",
-    "prepare": "husky"
+    "prepare": "husky",
+    "build:kylin": "vite build --config apps/desktop/vite.kylin.config.ts",
+    "kylin:patch": "node scripts/kylin/patch-web-assets.mjs --dir dist-kylin",
+    "kylin:verify": "node scripts/kylin/verify-web-compat.mjs --dir dist-kylin",
+    "kylin:build": "pnpm kylin:source && pnpm build:kylin && pnpm kylin:patch && pnpm kylin:polyfill && pnpm kylin:verify",
+    "kylin:polyfill": "node scripts/kylin/inject-web-polyfill.mjs --dir dist-kylin",
+    "kylin:source": "node scripts/kylin/patch-web-source.mjs"
   },
   "dependencies": {
     "@babel/runtime": "^7.29.7",

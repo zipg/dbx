@@ -1,0 +1,263 @@
+#!/usr/bin/env node
+// 桌面外壳模式的源码级补丁（构建前执行，幂等，规则漂移即 fail-closed）。
+//
+// 修复的「web 残留」：
+//   1) 右上角「退出登录」按钮。App.vue 的显示条件是 `!isDesktop && needsAuth`，
+//      而外壳不是 Tauri 运行时 → isDesktop=false，按钮就出现了。点它会把一次性
+//      随机口令的会话注销掉，把用户丢到一个没有密码可填的登录页。
+//      壳内（index.html 注入的 window.__DBX_EMBEDDED_SHELL__ 为真）隐藏该按钮；
+//      浏览器版行为不变。
+//
+// 用法：node scripts/kylin/patch-web-source.mjs [--root .] [--check]
+//   --check 只校验规则是否仍然匹配，不写文件（CI 可用）
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const RULES = [
+  // 模板里不能直接写 window：Vue 编译成 _ctx.window（undefined），
+  // 一旦求值就是 TypeError，Vue 会吞掉并把整棵子树渲染成空 —— 表现就是白屏。
+  // 所以在 setup 里先取一个布尔常量，模板只引用它。
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "define-is-embedded-shell",
+    from: "const isDesktop = isTauriRuntime();",
+    to:
+      "const isDesktop = isTauriRuntime();\n" +
+      "// 麒麟/UOS 桌面外壳注入的标记（见 scripts/kylin/inject-web-polyfill.mjs）\n" +
+      "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
+  },
+  // 壳内渲染原生窗口控件（官方 Tauri Linux 版也是这样：无系统标题栏 + 自绘按钮）。
+  // 动作通过 window.__DBX_SHELL__（外壳注入的 WebKit 消息桥）转给 GTK。
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "shell-window-controls",
+    from: "  const showControls = shouldShowWindowControls(isMac, isDesktop);",
+    to:
+      '  const shellBridge = (window as unknown as { __DBX_SHELL__?: { minimize: () => void; toggleMaximize: () => void; close: () => void } }).__DBX_SHELL__;\n' +
+      "  const showControls = shouldShowWindowControls(isMac, isDesktop || Boolean(shellBridge));",
+  },
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "shell-window-actions",
+    from: `  async function minimize() {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().minimize();
+  }
+
+  async function toggleMaximize() {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().toggleMaximize();
+    setTimeout(updateWindowState, 50);
+  }`,
+    to: `  async function minimize() {
+    if (shellBridge) {
+      shellBridge.minimize();
+      return;
+    }
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().minimize();
+  }
+
+  async function toggleMaximize() {
+    if (shellBridge) {
+      shellBridge.toggleMaximize();
+      return;
+    }
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().toggleMaximize();
+    setTimeout(updateWindowState, 50);
+  }`,
+  },
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "shell-close",
+    from: `  async function close() {
+    if (!isDesktop) return;
+    await api.requestAppClose();
+  }`,
+    to: `  async function close() {
+    if (shellBridge) {
+      shellBridge.close();
+      return;
+    }
+    if (!isDesktop) return;
+    await api.requestAppClose();
+  }`,
+  },
+  // 暴露 isEmbeddedShell，供工具栏/更新弹窗判断「壳内不该出现的 web 元素」
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "expose-is-embedded-shell",
+    from: "  const showControls = shouldShowWindowControls(isMac, isDesktop || Boolean(shellBridge));",
+    to:
+      "  const showControls = shouldShowWindowControls(isMac, isDesktop || Boolean(shellBridge));\n" +
+      "  const isEmbeddedShell = Boolean(shellBridge);",
+  },
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "return-is-embedded-shell",
+    from: "  return {\n    isMac,\n    isDesktop,",
+    to: "  return {\n    isMac,\n    isDesktop,\n    isEmbeddedShell,",
+  },
+  // 左上的 DBX 品牌图标（web 版独有）
+  {
+    file: "apps/desktop/src/components/layout/AppToolbar.vue",
+    name: "shell-hide-brand",
+    from: 'v-if="!isDesktop && webLogoPosition === \'left\'"',
+    to: 'v-if="!isDesktop && !isEmbeddedShell && webLogoPosition === \'left\'"',
+  },
+  {
+    file: "apps/desktop/src/components/layout/AppToolbar.vue",
+    name: "shell-toolbar-destructure",
+    from: "const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();",
+    to: "const { isMac, isDesktop, isEmbeddedShell, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();",
+  },
+  // 更新弹窗里的 Docker 提示（壳内没有 docker 部署概念）
+  {
+    file: "apps/desktop/src/components/layout/UpdateDialog.vue",
+    name: "shell-define-is-embedded-shell",
+    from: "import { computed, ref, watch } from \"vue\";",
+    to:
+      "import { computed, ref, watch } from \"vue\";\n" +
+      "// 桌面外壳注入的标记：壳内不展示 docker 部署相关的更新提示\n" +
+      "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
+  },
+  {
+    file: "apps/desktop/src/components/layout/UpdateDialog.vue",
+    name: "shell-hide-docker-hint",
+    from: 'v-if="!isDesktop && updateInfo?.update_available"',
+    to: 'v-if="!isDesktop && !isEmbeddedShell && updateInfo?.update_available"',
+  },
+  // 壳内启用边缘拖拽调整大小（官方 Tauri 版用同一套组件 + startResizeDragging）
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-resize-handles",
+    from: '<LinuxResizeHandles v-if="drawLinuxFloatingFrame" />',
+    to: '<LinuxResizeHandles v-if="drawLinuxFloatingFrame || isEmbeddedShell" />',
+  },
+  {
+    file: "apps/desktop/src/components/layout/LinuxResizeHandles.vue",
+    name: "shell-resize-geometry",
+    from: "const MARGIN = 20;",
+    to:
+      "const SHELL_BRIDGE = (window as unknown as { __DBX_SHELL__?: { resize?: (direction: string) => void } }).__DBX_SHELL__;\n" +
+      "// 壳内没有 Tauri 的透明外扩边距，把手直接贴在真实窗口边缘\n" +
+      "const MARGIN = SHELL_BRIDGE ? 0 : 20;",
+  },
+  {
+    file: "apps/desktop/src/components/layout/LinuxResizeHandles.vue",
+    name: "shell-resize-action",
+    from: `async function startResize(direction: ResizeDirection, event: MouseEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().startResizeDragging(direction);
+}`,
+    to: `async function startResize(direction: ResizeDirection, event: MouseEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  if (SHELL_BRIDGE?.resize) {
+    SHELL_BRIDGE.resize(direction);
+    return;
+  }
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().startResizeDragging(direction);
+}`,
+  },
+  // 壳内把 MCP stdio 面板当作桌面端（它本来就是桌面能力），并隐藏「安全」页
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-is-embedded-const",
+    from: "const mcpTransportTab = ref<McpTransportTab>(\"stdio\");",
+    to:
+      "const mcpTransportTab = ref<McpTransportTab>(\"stdio\");\n" +
+      "// 桌面外壳：MCP stdio 属于桌面能力，安全页在本壳内无意义（口令由外壳托管）\n" +
+      "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
+  },
+  // 接口类型两个 tab 不要被截断（壳内窄一点就会显示成「HTTP服…」）
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-mcp-tab-no-truncate",
+    from: '    ><span class="truncate">{{ t("settings.mcpTransportHttpService") }}</span></TabsTrigger',
+    to: '    ><span class="whitespace-nowrap">{{ t("settings.mcpTransportHttpService") }}</span></TabsTrigger',
+  },
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-mcp-tab-no-shrink",
+    from: 'class="min-w-0 flex-initial px-3" :title="t(\'settings.mcpTransportHttpService\')"',
+    to: 'class="min-w-0 flex-none px-3" :title="t(\'settings.mcpTransportHttpService\')"',
+  },
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-mcp-stdio-panel",
+    from: 'v-if="!isWeb && mcpManagementTab === \'access\' && mcpTransportTab === \'stdio\'"',
+    to: 'v-if="(!isWeb || isEmbeddedShell) && mcpManagementTab === \'access\' && mcpTransportTab === \'stdio\'"',
+  },
+  {
+    file: "apps/desktop/src/components/editor/EditorSettingsDialog.vue",
+    name: "shell-hide-security-tab",
+    from: '...(isWeb ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),',
+    to: '...((isWeb && !isEmbeddedShell) ? [{ value: "security" as const, label: t("settings.securityTab") }] : []),',
+  },
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "hide-web-logout-in-shell",
+    from: ':show-logout="!isDesktop && needsAuth"',
+    to: ':show-logout="!isDesktop && needsAuth && !isEmbeddedShell"',
+  },
+];
+
+function parseArgs(argv) {
+  const args = { root: ".", check: false };
+  for (let index = 0; index < argv.length; index++) {
+    if (argv[index] === "--root") args.root = argv[++index];
+    else if (argv[index] === "--check") args.check = true;
+    else if (argv[index] === "-h" || argv[index] === "--help") {
+      console.log("usage: patch-web-source.mjs [--root .] [--check]");
+      process.exit(0);
+    }
+  }
+  return args;
+}
+
+const { root, check } = parseArgs(process.argv.slice(2));
+let failures = 0;
+let changed = 0;
+
+for (const rule of RULES) {
+  const file = path.join(root, rule.file);
+  let source;
+  try {
+    source = await readFile(file, "utf8");
+  } catch (error) {
+    console.error(`patch-web-source: 读不到 ${rule.file}: ${error.message}`);
+    failures += 1;
+    continue;
+  }
+
+  if (source.includes(rule.to)) {
+    console.log(`patch-web-source: [${rule.name}] 已打，跳过`);
+    continue;
+  }
+  if (!source.includes(rule.from)) {
+    console.error(`patch-web-source: [${rule.name}] 规则不再匹配 ${rule.file}，上游结构变了（fail-closed）`);
+    failures += 1;
+    continue;
+  }
+
+  if (check) {
+    console.error(`patch-web-source: [${rule.name}] 未打补丁（--check 模式）`);
+    failures += 1;
+    continue;
+  }
+
+  await writeFile(file, source.replace(rule.from, rule.to));
+  console.log(`patch-web-source: [${rule.name}] 已应用`);
+  changed += 1;
+}
+
+if (failures > 0) {
+  console.error(`patch-web-source: ${failures} 条规则失败`);
+  process.exit(1);
+}
+console.log(`patch-web-source: 完成（本次改动 ${changed} 处）`);
