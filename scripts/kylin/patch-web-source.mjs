@@ -26,6 +26,64 @@ const RULES = [
       "// 麒麟/UOS 桌面外壳注入的标记（见 scripts/kylin/inject-web-polyfill.mjs）\n" +
       "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
   },
+  // 壳内渲染原生窗口控件（官方 Tauri Linux 版也是这样：无系统标题栏 + 自绘按钮）。
+  // 动作通过 window.__DBX_SHELL__（外壳注入的 WebKit 消息桥）转给 GTK。
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "shell-window-controls",
+    from: "  const showControls = shouldShowWindowControls(isMac, isDesktop);",
+    to:
+      '  const shellBridge = (window as unknown as { __DBX_SHELL__?: { minimize: () => void; toggleMaximize: () => void; close: () => void } }).__DBX_SHELL__;\n' +
+      "  const showControls = shouldShowWindowControls(isMac, isDesktop || Boolean(shellBridge));",
+  },
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "shell-window-actions",
+    from: `  async function minimize() {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().minimize();
+  }
+
+  async function toggleMaximize() {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().toggleMaximize();
+    setTimeout(updateWindowState, 50);
+  }`,
+    to: `  async function minimize() {
+    if (shellBridge) {
+      shellBridge.minimize();
+      return;
+    }
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().minimize();
+  }
+
+  async function toggleMaximize() {
+    if (shellBridge) {
+      shellBridge.toggleMaximize();
+      return;
+    }
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().toggleMaximize();
+    setTimeout(updateWindowState, 50);
+  }`,
+  },
+  {
+    file: "apps/desktop/src/composables/useWindowControls.ts",
+    name: "shell-close",
+    from: `  async function close() {
+    if (!isDesktop) return;
+    await api.requestAppClose();
+  }`,
+    to: `  async function close() {
+    if (shellBridge) {
+      shellBridge.close();
+      return;
+    }
+    if (!isDesktop) return;
+    await api.requestAppClose();
+  }`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",

@@ -15,7 +15,8 @@ use gtk::prelude::*;
 use webkit2gtk::{
     CookieManager, CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
     NetworkProxyMode, PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt, URIRequestExt,
-    WebContext, WebContextExt, WebContextExtManual, WebView, WebViewExt,
+    UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext,
+    WebContextExt, WebContextExtManual, WebView, WebViewExt,
 };
 
 use crate::backend::Backend;
@@ -62,10 +63,38 @@ struct LaunchInfo {
     icon: Option<PathBuf>,
     /// 一次性口令：会话失效（用户点了退出登录 / 后端重启）时用来兜底重新登录。
     password: String,
+    /// 是否画自绘标题栏（DBX_SHELL_TITLEBAR=1 时才画，默认 0 标题栏）。
+    titlebar: bool,
     /// 是否保留系统标题栏。默认关闭：与 Tauri 版一致（lib.rs 对 linux 强制
     /// set_decorations(false)），否则会出现用户看到的「多余窗口外框」。
     decorated: bool,
 }
+
+/// 注入到每个文档最前面的外壳桥：窗口按钮与拖拽转成 WebKit 消息，由 GTK 执行。
+/// 官方 Tauri 版在 Linux 上就是「无系统标题栏 + 前端自绘按钮」，这里等价实现。
+const SHELL_BRIDGE_JS: &str = r#"(function () {
+  if (window.__DBX_SHELL__) { return; }
+  function post(message) {
+    try { window.webkit.messageHandlers.dbxShell.postMessage(message); } catch (ignored) {}
+  }
+  window.__DBX_SHELL__ = {
+    isShell: true,
+    minimize: function () { post("minimize"); },
+    toggleMaximize: function () { post("maximize"); },
+    close: function () { post("close"); },
+  };
+  document.addEventListener(
+    "mousedown",
+    function (event) {
+      if (event.button !== 0) { return; }
+      var target = event.target;
+      var region = target && target.closest ? target.closest("[data-tauri-drag-region]") : null;
+      if (!region) { return; }
+      post("drag:" + Math.round(event.screenX) + ":" + Math.round(event.screenY));
+    },
+    true,
+  );
+})();"#;
 
 const TITLEBAR_CSS: &str = "#dbx-titlebar { background-color: #12161f; }
 #dbx-titlebar button {
@@ -83,12 +112,16 @@ pub fn run(
     hold_seconds: u32,
     data_dir: PathBuf,
 ) -> i32 {
+    // 默认既不要系统标题栏，也不要自绘条：窗口控件由前端渲染（与官方 Tauri 版一致）。
+    // 需要排障时可用 DBX_SHELL_TITLEBAR=1 换回自绘条，或 DBX_SHELL_DECORATED=1 换回系统标题栏。
     let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
+    let titlebar = std::env::var("DBX_SHELL_TITLEBAR").map(|value| value == "1").unwrap_or(false);
     let launch = LaunchInfo {
         port: backend.port,
         cookie: backend.cookie_parts(),
         icon,
         password: backend.password.clone(),
+        titlebar,
         decorated,
     };
 
@@ -175,7 +208,50 @@ fn build_window(
         inject_cookie(manager, name, value);
     }
 
+    let window = gtk::ApplicationWindow::new(app);
+    window.set_title("DBX");
+    window.set_default_size(1400, 880);
+    window.set_size_request(960, 620);
+
     let webview = WebView::with_context(&context);
+    if let Some(ucm) = webview.user_content_manager() {
+        ucm.register_script_message_handler("dbxShell");
+        ucm.add_script(&UserScript::new(
+            SHELL_BRIDGE_JS,
+            UserContentInjectedFrames::AllFrames,
+            UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        ));
+        let window_for_bridge = window.clone();
+        let app_for_bridge = app.clone();
+        ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
+            let message = result
+                .js_value()
+                .and_then(|value| value.to_str())
+                .map(|text| text.to_string())
+                .unwrap_or_default();
+            match message.as_str() {
+                "minimize" => window_for_bridge.iconify(),
+                "maximize" => {
+                    if window_for_bridge.is_maximized() {
+                        window_for_bridge.unmaximize();
+                    } else {
+                        window_for_bridge.maximize();
+                    }
+                }
+                "close" => app_for_bridge.quit(),
+                other => {
+                    if let Some(rest) = other.strip_prefix("drag:") {
+                        let mut parts = rest.split(':');
+                        let x = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                        let y = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                        window_for_bridge.begin_move_drag(1, x, y, gtk::current_event_time());
+                    }
+                }
+            }
+        });
+    }
     attach_render_diagnostics(&webview, data_dir.clone());
     if let Some(manager) = &cookie_manager {
         // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
@@ -249,10 +325,6 @@ fn build_window(
         false
     });
 
-    let window = gtk::ApplicationWindow::new(app);
-    window.set_title("DBX");
-    window.set_default_size(1400, 880);
-    window.set_size_request(960, 620);
     if let Some(icon) = &launch.icon {
         if let Err(error) = window.set_icon_from_file(icon) {
             eprintln!("[dbx-shell] 图标加载失败 {}: {error}", icon.display());
@@ -261,9 +333,11 @@ fn build_window(
 
     if launch.decorated {
         window.add(&webview);
+    } else if !launch.titlebar {
+        // 0 标题栏：内容铺满，窗口按钮在应用工具栏里（见 SHELL_BRIDGE_JS）。
+        window.set_decorated(false);
+        window.add(&webview);
     } else {
-        // 无系统标题栏：自绘一条 30px 细栏（拖拽 + 最小化/最大化/关闭），
-        // 让内容像 Tauri 版一样铺满窗口。
         install_titlebar_css();
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let titlebar = build_titlebar(app, &window);
