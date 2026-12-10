@@ -352,6 +352,22 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
   writeDetachedHandoffs(map);
 }`,
   },
+  // 系统通知：窗口不在前台时，把 toast 同时发到系统通知（后台任务完成/失败等）
+  {
+    file: "apps/desktop/src/composables/useToast.ts",
+    name: "shell-toast-notification",
+    from: "    toastState.message.value = msg;",
+    to: `    // 桌面外壳：窗口不在前台时同步发一条系统通知
+    const shellNotify = (window as unknown as { __DBX_SHELL__?: { notify?: (title: string, body: string) => void } }).__DBX_SHELL__;
+    if (shellNotify?.notify && typeof msg === "string" && msg.trim() && (document.hidden || !document.hasFocus())) {
+      try {
+        shellNotify.notify("DBX", msg.trim().slice(0, 200));
+      } catch {
+        /* 通知失败不影响页面内提示 */
+      }
+    }
+    toastState.message.value = msg;`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
