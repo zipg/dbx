@@ -82,12 +82,16 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     minimize: function () { post("minimize"); },
     toggleMaximize: function () { post("maximize"); },
     close: function () { post("close"); },
-    resize: function (direction) { post("resize:" + String(direction)); },
+    resize: function (direction) {
+      var pointer = window.__dbxPointer || { x: 0, y: 0 };
+      post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
+    },
   };
   document.addEventListener(
     "mousedown",
     function (event) {
       if (event.button !== 0) { return; }
+      try { window.__dbxPointer = { x: Math.round(event.screenX), y: Math.round(event.screenY) }; } catch (ignored) {}
       var target = event.target;
       if (!target || !target.closest) { return; }
       // 工具栏整体是 drag region，按钮/输入框都在里面：命中交互元素时必须放行，
@@ -244,7 +248,11 @@ fn build_window(
                 }
                 "close" => app_for_bridge.quit(),
                 other if other.starts_with("resize:") => {
-                    let edge = match other.trim_start_matches("resize:") {
+                    let mut parts = other.trim_start_matches("resize:").split(':');
+                    let direction = parts.next().unwrap_or_default();
+                    let x = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                    let y = parts.next().and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+                    let edge = match direction {
                         "North" => Some(gtk::gdk::WindowEdge::North),
                         "South" => Some(gtk::gdk::WindowEdge::South),
                         "West" => Some(gtk::gdk::WindowEdge::West),
@@ -256,9 +264,8 @@ fn build_window(
                         _ => None,
                     };
                     if let Some(edge) = edge {
-                        // 1 = 左键；坐标取当前指针位置，GTK 会接管后续拖动。
-                        let (x, y) = gtk::gdk::Device::default().map(|device| device.position()).unwrap_or((0, 0));
-                        window_for_bridge.begin_resize_drag(edge, 1, x.round() as i32, y.round() as i32, gtk::current_event_time());
+                        // 1 = 左键；坐标来自前端 mousedown 的 screenX/Y，GTK 接管后续拖动。
+                        window_for_bridge.begin_resize_drag(edge, 1, x, y, gtk::current_event_time());
                     }
                 }
                 other => {
