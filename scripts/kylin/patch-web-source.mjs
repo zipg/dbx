@@ -1,0 +1,78 @@
+#!/usr/bin/env node
+// 桌面外壳模式的源码级补丁（构建前执行，幂等，规则漂移即 fail-closed）。
+//
+// 修复的「web 残留」：
+//   1) 右上角「退出登录」按钮。App.vue 的显示条件是 `!isDesktop && needsAuth`，
+//      而外壳不是 Tauri 运行时 → isDesktop=false，按钮就出现了。点它会把一次性
+//      随机口令的会话注销掉，把用户丢到一个没有密码可填的登录页。
+//      壳内（index.html 注入的 window.__DBX_EMBEDDED_SHELL__ 为真）隐藏该按钮；
+//      浏览器版行为不变。
+//
+// 用法：node scripts/kylin/patch-web-source.mjs [--root .] [--check]
+//   --check 只校验规则是否仍然匹配，不写文件（CI 可用）
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const RULES = [
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "hide-web-logout-in-shell",
+    from: ':show-logout="!isDesktop && needsAuth"',
+    to: ':show-logout="!isDesktop && needsAuth && !window.__DBX_EMBEDDED_SHELL__"',
+  },
+];
+
+function parseArgs(argv) {
+  const args = { root: ".", check: false };
+  for (let index = 0; index < argv.length; index++) {
+    if (argv[index] === "--root") args.root = argv[++index];
+    else if (argv[index] === "--check") args.check = true;
+    else if (argv[index] === "-h" || argv[index] === "--help") {
+      console.log("usage: patch-web-source.mjs [--root .] [--check]");
+      process.exit(0);
+    }
+  }
+  return args;
+}
+
+const { root, check } = parseArgs(process.argv.slice(2));
+let failures = 0;
+let changed = 0;
+
+for (const rule of RULES) {
+  const file = path.join(root, rule.file);
+  let source;
+  try {
+    source = await readFile(file, "utf8");
+  } catch (error) {
+    console.error(`patch-web-source: 读不到 ${rule.file}: ${error.message}`);
+    failures += 1;
+    continue;
+  }
+
+  if (source.includes(rule.to)) {
+    console.log(`patch-web-source: [${rule.name}] 已打，跳过`);
+    continue;
+  }
+  if (!source.includes(rule.from)) {
+    console.error(`patch-web-source: [${rule.name}] 规则不再匹配 ${rule.file}，上游结构变了（fail-closed）`);
+    failures += 1;
+    continue;
+  }
+
+  if (check) {
+    console.error(`patch-web-source: [${rule.name}] 未打补丁（--check 模式）`);
+    failures += 1;
+    continue;
+  }
+
+  await writeFile(file, source.replace(rule.from, rule.to));
+  console.log(`patch-web-source: [${rule.name}] 已应用`);
+  changed += 1;
+}
+
+if (failures > 0) {
+  console.error(`patch-web-source: ${failures} 条规则失败`);
+  process.exit(1);
+}
+console.log(`patch-web-source: 完成（本次改动 ${changed} 处）`);

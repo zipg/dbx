@@ -204,47 +204,7 @@ impl Backend {
 
     /// 用一次性口令换会话 cookie，供 WebView 预置后免密进入。
     pub fn login(&mut self) -> Result<(), String> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
-
-        let response = client
-            .post(self.url("/api/auth/login"))
-            .json(&serde_json::json!({ "password": self.password }))
-            .send()
-            .map_err(|e| format!("登录请求失败: {e}"))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().unwrap_or_default();
-            return Err(format!("登录被拒绝（HTTP {status}）：{}", body.chars().take(200).collect::<String>()));
-        }
-
-        let cookie = response
-            .headers()
-            .get_all(reqwest::header::SET_COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .find_map(|value| value.split(';').next().map(str::trim))
-            .filter(|value| value.starts_with("dbx_session="))
-            .map(str::to_string)
-            .ok_or_else(|| "登录成功但响应里没有 dbx_session cookie".to_string())?;
-
-        let cookie_name = cookie.split('=').next().unwrap_or("dbx_session").to_string();
-        let cookie_value = cookie.splitn(2, '=').nth(1).unwrap_or_default().to_string();
-
-        let check = client
-            .get(self.url("/api/auth/check"))
-            .header(reqwest::header::COOKIE, format!("{cookie_name}={cookie_value}"))
-            .send()
-            .map_err(|e| format!("会话校验请求失败: {e}"))?;
-        let payload: serde_json::Value = check.json().map_err(|e| format!("会话校验响应无法解析: {e}"))?;
-        if payload.get("authenticated").and_then(serde_json::Value::as_bool) != Some(true) {
-            return Err(format!("会话未生效：{payload}"));
-        }
-
-        self.session_cookie = Some(format!("{cookie_name}={cookie_value}"));
+        self.session_cookie = Some(login_once(self.port, &self.password)?);
         Ok(())
     }
 
@@ -285,6 +245,52 @@ impl Backend {
             }
         }
     }
+}
+
+/// 用一次性口令登录并校验会话，返回 `dbx_session=...`。
+///
+/// 抽成自由函数是为了给外壳的「登录页兜底」复用：会话失效（后端重启、用户点了
+/// 退出登录、长时间空闲被清）后，外壳可以自己重新登录再刷新，不会停在登录页。
+pub fn login_once(port: u16, password: &str) -> Result<String, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
+
+    let response = client
+        .post(format!("http://127.0.0.1:{port}/api/auth/login"))
+        .json(&serde_json::json!({ "password": password }))
+        .send()
+        .map_err(|e| format!("登录请求失败: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().unwrap_or_default();
+        return Err(format!("登录被拒绝（HTTP {status}）：{}", body.chars().take(200).collect::<String>()));
+    }
+
+    let cookie = response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|value| value.split(';').next().map(str::trim))
+        .filter(|value| value.starts_with("dbx_session="))
+        .map(str::to_string)
+        .ok_or_else(|| "登录成功但响应里没有 dbx_session cookie".to_string())?;
+
+    let (name, value) = cookie.split_once('=').ok_or_else(|| format!("cookie 格式异常: {cookie}"))?;
+    let check = client
+        .get(format!("http://127.0.0.1:{port}/api/auth/check"))
+        .header(reqwest::header::COOKIE, format!("{name}={value}"))
+        .send()
+        .map_err(|e| format!("会话校验请求失败: {e}"))?;
+    let payload: serde_json::Value = check.json().map_err(|e| format!("会话校验响应无法解析: {e}"))?;
+    if payload.get("authenticated").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(format!("会话未生效：{payload}"));
+    }
+
+    Ok(format!("{name}={value}"))
 }
 
 impl Drop for Backend {

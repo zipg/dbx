@@ -13,7 +13,7 @@ use gio::prelude::*;
 use glib::Cast;
 use gtk::prelude::*;
 use webkit2gtk::{
-    CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
+    CookieManager, CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType,
     PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt, URIRequestExt, WebContext,
     WebContextExt, WebView, WebViewExt,
 };
@@ -60,6 +60,8 @@ struct LaunchInfo {
     port: u16,
     cookie: Option<(String, String)>,
     icon: Option<PathBuf>,
+    /// 一次性口令：会话失效（用户点了退出登录 / 后端重启）时用来兜底重新登录。
+    password: String,
     /// 是否保留系统标题栏。默认关闭：与 Tauri 版一致（lib.rs 对 linux 强制
     /// set_decorations(false)），否则会出现用户看到的「多余窗口外框」。
     decorated: bool,
@@ -76,7 +78,13 @@ const TITLEBAR_CSS: &str = "#dbx-titlebar { background-color: #12161f; }
 
 pub fn run(icon: Option<PathBuf>, backend: Backend, smoke_out: Option<PathBuf>, hold_seconds: u32) -> i32 {
     let decorated = std::env::var("DBX_SHELL_DECORATED").map(|value| value == "1").unwrap_or(false);
-    let launch = LaunchInfo { port: backend.port, cookie: backend.cookie_parts(), icon, decorated };
+    let launch = LaunchInfo {
+        port: backend.port,
+        cookie: backend.cookie_parts(),
+        icon,
+        password: backend.password.clone(),
+        decorated,
+    };
 
     let app = gtk::Application::new(Some("com.dbx.desktop"), gio::ApplicationFlags::empty());
     let backend_state = Rc::new(RefCell::new(Some(backend)));
@@ -142,20 +150,16 @@ pub fn run(icon: Option<PathBuf>, backend: Backend, smoke_out: Option<PathBuf>, 
 fn build_window(app: &gtk::Application, launch: &LaunchInfo) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
 
-    if let Some((name, value)) = &launch.cookie {
-        if let Some(cookie_manager) = context.cookie_manager() {
-            let mut cookie = soup::Cookie::new(name.as_str(), value.as_str(), "127.0.0.1", "/", -1);
-            cookie.set_http_only(true);
-            cookie.set_secure(false);
-            cookie_manager.add_cookie(&mut cookie, None::<&gio::Cancellable>, |result| {
-                if let Err(error) = result {
-                    eprintln!("[dbx-shell] 会话 cookie 写入失败: {error}");
-                }
-            });
-        }
+    let cookie_manager = context.cookie_manager();
+    if let (Some((name, value)), Some(manager)) = (&launch.cookie, &cookie_manager) {
+        inject_cookie(manager, name, value);
     }
 
     let webview = WebView::with_context(&context);
+    if let Some(manager) = &cookie_manager {
+        // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
+        watch_login_redirect(&webview, manager.clone(), launch);
+    }
     if let Some(settings) = WebViewExt::settings(&webview) {
         settings.set_enable_webgl(true);
         settings.set_enable_smooth_scrolling(true);
@@ -249,6 +253,65 @@ fn build_window(app: &gtk::Application, launch: &LaunchInfo) -> (gtk::Applicatio
     }
 
     (window, webview)
+}
+
+fn inject_cookie(manager: &CookieManager, name: &str, value: &str) {
+    let mut cookie = soup::Cookie::new(name, value, "127.0.0.1", "/", -1);
+    cookie.set_http_only(true);
+    cookie.set_secure(false);
+    manager.add_cookie(&mut cookie, None::<&gio::Cancellable>, |result| {
+        if let Err(error) = result {
+            eprintln!("[dbx-shell] 会话 cookie 写入失败: {error}");
+        }
+    });
+}
+
+/// 兜底：页面停在 /login 时自己用一次性口令重新登录，注入新 cookie 后刷新。
+/// 最多重试 3 次，避免口令被改（例如用户在后端里重置）导致死循环。
+fn watch_login_redirect(webview: &WebView, cookie_manager: CookieManager, launch: &LaunchInfo) {
+    let port = launch.port;
+    let password = launch.password.clone();
+    let attempts = Rc::new(RefCell::new(0u32));
+
+    webview.connect_load_changed(move |view, event| {
+        if event != webkit2gtk::LoadEvent::Finished {
+            return;
+        }
+        let uri = view.uri().map(|value| value.to_string()).unwrap_or_default();
+        if !uri.contains("/login") {
+            return;
+        }
+        if *attempts.borrow() >= 3 {
+            eprintln!("[dbx-shell] 会话仍无效，已重试 3 次；请重启应用");
+            return;
+        }
+        *attempts.borrow_mut() += 1;
+        eprintln!("[dbx-shell] 检测到登录页，自动重新登录（第 {} 次）", attempts.borrow());
+
+        let (sender, receiver) = std::sync::mpsc::channel::<Result<String, String>>();
+        let password = password.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(crate::backend::login_once(port, &password));
+        });
+
+        let view = view.clone();
+        let cookie_manager = cookie_manager.clone();
+        glib::timeout_add_local(Duration::from_millis(200), move || match receiver.try_recv() {
+            Ok(Ok(cookie)) => {
+                if let Some((name, value)) = cookie.split_once('=') {
+                    inject_cookie(&cookie_manager, name, value);
+                    view.reload();
+                }
+                glib::Continue(false)
+            }
+            Ok(Err(error)) => {
+                eprintln!("[dbx-shell] 自动重新登录失败: {error}");
+                glib::Continue(false)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::Continue(true),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::Continue(false),
+        });
+    });
 }
 
 fn install_titlebar_css() {

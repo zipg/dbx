@@ -37,6 +37,9 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Apply shell source patches (fail-closed)
+        run: node scripts/kylin/patch-web-source.mjs
+
       - name: Build frontend for WebKitGTK 4.0 (ES2020 / Safari 15.4)
         run: pnpm exec vite build --config apps/desktop/vite.kylin.config.ts
 
