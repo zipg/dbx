@@ -1081,17 +1081,16 @@ fn set_clipboard(text: &str, html: &str, data_dir: &Path) {
                 0 => html.as_bytes().to_vec(),
                 _ => text.as_bytes().to_vec(),
             };
-            selection.set(gtk::gdk::Atom::intern(match info {
+            let target = gtk::gdk::Atom::intern(match info {
                 0 => "text/html",
                 1 => "UTF8_STRING",
                 2 => "text/plain;charset=utf-8",
                 _ => "text/plain",
-            }), 8, &payload);
-        },
-        move |_, _| {
-            crate::render::log(&data_dir_owned, "剪贴板内容已被取走");
+            });
+            selection.set(&target, 8, &payload);
         },
     );
+    crate::render::log(&data_dir_owned, "剪贴板已写入（text/html + text/plain）");
 }
 
 /// `--clipboard-test`：写入 text/html + text/plain 并读回校验。
