@@ -431,7 +431,7 @@ fn build_window(
         });
     }
     // 屏蔽 WebKit 默认右键菜单（返回/前进/重新加载）：应用自己的菜单是 HTML 的，不受影响
-    webview.connect_context_menu(|_, _, _| true);
+    webview.connect_context_menu(|_, _, _, _| true);
     attach_render_diagnostics(&webview, data_dir.clone());
     if let Some(manager) = &cookie_manager {
         // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
@@ -1089,7 +1089,7 @@ fn open_secondary_window(
         }
     }
 
-    webview.connect_context_menu(|_, _, _| true);
+    webview.connect_context_menu(|_, _, _, _| true);
     window.add(&webview);
     window.show_all();
     webview.load_uri(url);
