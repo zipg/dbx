@@ -581,6 +581,37 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
   await emitDetachedEvent("dbx:detached-tab-dragging", { tabId: detachedContextTabId, x: position.x, y: position.y });
 }`,
   },
+  // 「关于」里的运行环境：壳内应显示桌面端 + 真实架构，而不是“Web 版 / 未知”
+  {
+    file: "apps/desktop/src/lib/app/supportInfo.ts",
+    name: "shell-support-info",
+    alreadyWhen: "shellSupportOverride",
+    from: "export function buildAppSupportInfoRows(info: AppSupportInfo, labels: AppSupportInfoLabels): AppSupportInfoRow[] {",
+    to: "export function buildAppSupportInfoRows(infoInput: AppSupportInfo, labels: AppSupportInfoLabels): AppSupportInfoRow[] {\n  const info = applyShellSupportOverride(infoInput as unknown as Record<string, unknown>) as unknown as AppSupportInfo;",
+  },
+  {
+    file: "apps/desktop/src/lib/app/supportInfo.ts",
+    name: "shell-support-info-helper",
+    alreadyWhen: "function applyShellSupportOverride",
+    from: "export function buildAppSupportInfoRows(",
+    to: `// 桌面外壳注入的运行环境（见壳 run_javascript 设置 window.__DBX_SHELL_INFO__）
+function applyShellSupportOverride<T extends Record<string, unknown>>(info: T): T {
+  const shell = (globalThis as unknown as {
+    __DBX_SHELL_INFO__?: { runtime?: string; osName?: string; osVersion?: string; arch?: string; build?: string };
+  }).__DBX_SHELL_INFO__;
+  if (!shell) return info;
+  return {
+    ...info,
+    runtime: "desktop",
+    ...(shell.osName ? { osName: shell.osName } : {}),
+    ...(shell.osVersion ? { osVersion: shell.osVersion } : {}),
+    ...(shell.arch ? { arch: shell.arch } : {}),
+    ...(shell.build ? { appVersion: shell.build } : {}),
+  } as T;
+}
+
+export function buildAppSupportInfoRows(`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",

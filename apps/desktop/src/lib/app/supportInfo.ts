@@ -67,7 +67,24 @@ export function collectBrowserSupportInfo(): string {
   return typeof navigator === "undefined" ? "" : navigator.userAgent?.trim() || "";
 }
 
-export function buildAppSupportInfoRows(info: AppSupportInfo, labels: AppSupportInfoLabels): AppSupportInfoRow[] {
+// 桌面外壳注入的运行环境（见壳 run_javascript 设置 window.__DBX_SHELL_INFO__）
+function applyShellSupportOverride<T extends Record<string, unknown>>(info: T): T {
+  const shell = (globalThis as unknown as {
+    __DBX_SHELL_INFO__?: { runtime?: string; osName?: string; osVersion?: string; arch?: string; build?: string };
+  }).__DBX_SHELL_INFO__;
+  if (!shell) return info;
+  return {
+    ...info,
+    runtime: "desktop",
+    ...(shell.osName ? { osName: shell.osName } : {}),
+    ...(shell.osVersion ? { osVersion: shell.osVersion } : {}),
+    ...(shell.arch ? { arch: shell.arch } : {}),
+    ...(shell.build ? { appVersion: shell.build } : {}),
+  } as T;
+}
+
+export function buildAppSupportInfoRows(infoInput: AppSupportInfo, labels: AppSupportInfoLabels): AppSupportInfoRow[] {
+  const info = applyShellSupportOverride(infoInput as unknown as Record<string, unknown>) as unknown as AppSupportInfo;
   return [
     {
       key: "appVersion",
