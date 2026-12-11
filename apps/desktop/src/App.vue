@@ -899,7 +899,7 @@ async function persistDetachedReturnRequest(reason: "return" | "close") {
     // 壳内：没有窗口迁移协议，「返回主窗口」退化为关闭本窗口（标签内容已写回 handoff）
     const shellDetachedReturnBridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
     if (shellDetachedReturnBridge?.closeWindow) {
-      shellDetachedReturnBridge.closeWindow(windowLabel.value);
+      shellDetachedReturnBridge.closeWindow(windowContext.windowLabel);
       return;
     }
     await emitDetachedEvent("dbx:detached-tab-return-requested", { tabId: detachedContextTabId, revision: handoff.revision, reason });
@@ -932,6 +932,12 @@ function cancelDetachedTabClose() {
 
 async function handleDetachedHeaderDragStart(position: { x: number; y: number }) {
   if (!detachedContextTabId) return;
+  // 壳内：直接把拖动交给 GTK，不再走 Tauri 事件
+  const shellDetachedDragBridge = (window as unknown as { __DBX_SHELL__?: { moveWindow?: (x: number, y: number) => void } }).__DBX_SHELL__;
+  if (shellDetachedDragBridge?.moveWindow) {
+    shellDetachedDragBridge.moveWindow(position.x, position.y);
+    return;
+  }
   await emitDetachedEvent("dbx:detached-tab-dragging", { tabId: detachedContextTabId, x: position.x, y: position.y });
 }
 

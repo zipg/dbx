@@ -731,9 +731,9 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__;
     if (!isTauriRuntime()) {
       if (shellWindowBridge?.openWindow) {
-        for (const tab of tabs) {
-          window.dispatchEvent(new CustomEvent("dbx:detach-tab-request", { detail: { tabId: tab.id } }));
-        }
+        // 只分离第一个：批量调用时不应该为每个标签各开一个窗口
+        const first = tabs[0];
+        if (first) window.dispatchEvent(new CustomEvent("dbx:detach-tab-request", { detail: { tabId: first.id } }));
       }
       return;
     }

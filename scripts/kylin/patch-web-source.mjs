@@ -435,6 +435,7 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
   {
     file: "apps/desktop/src/composables/useTabWindowTransfer.ts",
     name: "shell-open-tabs-in-new-window",
+    alreadyWhen: "dbx:detach-tab-request",
     from: `  async function openTabsInNewWindow(tabs: readonly QueryTab[]) {
     if (!isTauriRuntime()) return;`,
     to: `  async function openTabsInNewWindow(tabs: readonly QueryTab[]) {
@@ -442,9 +443,9 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
     const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__;
     if (!isTauriRuntime()) {
       if (shellWindowBridge?.openWindow) {
-        for (const tab of tabs) {
-          window.dispatchEvent(new CustomEvent("dbx:detach-tab-request", { detail: { tabId: tab.id } }));
-        }
+        // 只分离第一个：批量调用（如“全部移动”）时不应该为每个标签各开一个窗口
+        const first = tabs[0];
+        if (first) window.dispatchEvent(new CustomEvent("dbx:detach-tab-request", { detail: { tabId: first.id } }));
       }
       return;
     }`,
@@ -491,14 +492,14 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
   {
     file: "apps/desktop/src/App.vue",
     name: "shell-detached-return",
-    alreadyWhen: "shellDetachedReturnBridge",
+    alreadyWhen: "shellDetachedReturnBridge.closeWindow(windowContext.windowLabel)",
     from: `    detachedCloseInProgress = true;
     await emitDetachedEvent("dbx:detached-tab-return-requested", { tabId: detachedContextTabId, revision: handoff.revision, reason });`,
     to: `    detachedCloseInProgress = true;
     // 壳内：没有窗口迁移协议，「返回主窗口」退化为关闭本窗口（标签内容已写回 handoff）
     const shellDetachedReturnBridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
     if (shellDetachedReturnBridge?.closeWindow) {
-      shellDetachedReturnBridge.closeWindow(windowLabel.value);
+      shellDetachedReturnBridge.closeWindow(windowContext.windowLabel);
       return;
     }
     await emitDetachedEvent("dbx:detached-tab-return-requested", { tabId: detachedContextTabId, revision: handoff.revision, reason });`,
@@ -559,6 +560,26 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
     alreadyWhen: 'grid-cols-4 gap-1',
     from: '<TabsList class="mb-4 grid h-auto w-full grid-cols-4">',
     to: '<TabsList class="mb-4 grid h-auto w-full grid-cols-4 gap-1 [&>button]:px-2 [&>button]:whitespace-nowrap">',
+  },
+  // 独立窗口：头部拖动改走壳的 begin_move_drag（Tauri 事件在壳内没有接收方）
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-detached-header-drag",
+    alreadyWhen: "shellDetachedDragBridge",
+    from: `async function handleDetachedHeaderDragStart(position: { x: number; y: number }) {
+  if (!detachedContextTabId) return;
+  await emitDetachedEvent("dbx:detached-tab-dragging", { tabId: detachedContextTabId, x: position.x, y: position.y });
+}`,
+    to: `async function handleDetachedHeaderDragStart(position: { x: number; y: number }) {
+  if (!detachedContextTabId) return;
+  // 壳内：直接把拖动交给 GTK，不再走 Tauri 事件
+  const shellDetachedDragBridge = (window as unknown as { __DBX_SHELL__?: { moveWindow?: (x: number, y: number) => void } }).__DBX_SHELL__;
+  if (shellDetachedDragBridge?.moveWindow) {
+    shellDetachedDragBridge.moveWindow(position.x, position.y);
+    return;
+  }
+  await emitDetachedEvent("dbx:detached-tab-dragging", { tabId: detachedContextTabId, x: position.x, y: position.y });
+}`,
   },
   {
     file: "apps/desktop/src/App.vue",
