@@ -427,6 +427,8 @@ const { openSqlFile } = useSqlFilePicker();
 const isDesktop = isTauriRuntime();
 // 麒麟/UOS 桌面外壳注入的标记（见 scripts/kylin/inject-web-polyfill.mjs）
 const isEmbeddedShell = typeof window !== "undefined" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);
+// 壳的消息桥（开窗/通知/剪贴板/关闭）
+const shellBridge = typeof window !== "undefined" ? (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__ : undefined;
 const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdatePreviewMockEnabled() });
 const windowContext = resolveWindowContext();
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
@@ -6072,7 +6074,7 @@ onUnmounted(() => {
                 :settings-page-active="settingsStore.settingsPageActive"
                 :agent-driver-update-count="toolbarAgentDriverUpdateCount"
                 :detached-drop-target="detachedDropTargetTabId !== null"
-                :can-detach-tabs="isDesktop"
+                :can-detach-tabs="isDesktop || Boolean(shellBridge)"
                 :tab-bar-width="tabBarWidth"
                 :tab-bar-collapsed="tabBarCollapsed"
                 @activate-driver-store="openDriverStorePage"
