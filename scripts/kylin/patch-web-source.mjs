@@ -241,6 +241,7 @@ const RULES = [
     file: "apps/desktop/src/App.vue",
     name: "shell-open-target-listeners",
     from: "async function openConnectionDeepLink(url: string) {",
+    alreadyWhen: "async function openSqlFileFromShell",
     to: `// 桌面外壳注入：OS 打开 .sql 文件或 dbx:// 深链时复用应用自身的打开逻辑
 async function openSqlFileFromShell(payload: { path: string; name: string; content: string }) {
   await desktopOpenTabsRestorationBarrier?.settled;
@@ -362,6 +363,7 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
     file: "apps/desktop/src/composables/useToast.ts",
     name: "shell-toast-notification",
     from: "    toastState.message.value = msg;",
+    alreadyWhen: "shellNotify?.notify",
     to: `    // 桌面外壳：窗口不在前台时同步发一条系统通知
     const shellNotify = (window as unknown as { __DBX_SHELL__?: { notify?: (title: string, body: string) => void } }).__DBX_SHELL__;
     const shellActive = (window as unknown as { __DBX_SHELL_ACTIVE__?: boolean }).__DBX_SHELL_ACTIVE__;
@@ -464,7 +466,7 @@ for (const rule of RULES) {
     continue;
   }
 
-  if (source.includes(rule.to)) {
+  if (source.includes(rule.alreadyWhen ?? rule.to)) {
     console.log(`patch-web-source: [${rule.name}] 已打，跳过`);
     continue;
   }

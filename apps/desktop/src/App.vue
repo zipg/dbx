@@ -3489,46 +3489,6 @@ if (typeof window !== "undefined") {
       void openSqlFileFromShell({ path: payload.path, name: payload.name ?? "", content: payload.content });
       return;
     }
-    if (payload.kind === "url" && payload.url) {
-      const url = payload.url;
-      if (url.includes("://connection/")) void openConnectionDeepLink(url);
-      else if (url.includes("://ai/")) void openAiConfigDeepLink(url);
-      else void openConnectionDeepLink(url);
-    }
-  });
-}
-
-// 桌面外壳注入：OS 打开 .sql 文件或 dbx:// 深链时复用应用自身的打开逻辑
-async function openSqlFileFromShell(payload: { path: string; name: string; content: string }) {
-  await desktopOpenTabsRestorationBarrier?.settled;
-  const target = resolveExternalSqlFileTarget(
-    payload.path,
-    (savedConnectionId) => !!connectionStore.getConfig(savedConnectionId),
-    unassociatedExternalSqlFileTarget(),
-  );
-  const tabId = queryStore.openExternalSqlFile(
-    target.connectionId,
-    target.database,
-    payload.path,
-    payload.content,
-    undefined,
-    target.catalog,
-    target.schema,
-    undefined,
-    "auto",
-  );
-  queryStore.switchTab(tabId);
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("dbx-shell-open-target", () => {
-    const payload = (window as unknown as { __dbxPendingOpen?: { kind?: string; path?: string; name?: string; content?: string; url?: string } }).__dbxPendingOpen;
-    if (!payload) return;
-    (window as unknown as { __dbxPendingOpen?: unknown }).__dbxPendingOpen = undefined;
-    if (payload.kind === "file" && payload.path && payload.content !== undefined) {
-      void openSqlFileFromShell({ path: payload.path, name: payload.name ?? "", content: payload.content });
-      return;
-    }
     if (payload.kind === "too-large") {
       const name = payload.name || payload.path || "";
       toast(t("sqlFileTree.openFailedGeneric", { message: "${name} > ${payload.limitMb}MB" }), 6000);
