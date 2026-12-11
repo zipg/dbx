@@ -1107,7 +1107,7 @@ async function detachTab(tab: QueryTab, position?: { x: number; y: number }) {
     const handoff = await queryStore.prepareDetachedTab(tab.id, { activeOutputView: tab.id === queryStore.activeTabId ? activeOutputView.value : (tab.uiState?.activeOutputView ?? "result") });
     await api.saveDetachedTabHandoff(tab.id, handoff);
     const result = await openDetachedTabWindow(tab.id, tab.title, position);
-    if (result.opened && shellBridge?.openWindow && !tab.externalSqlPath) {
+    if (result.opened && shellBridge?.openWindow) {
       // 壳内没有窗口迁移协议：独立窗口开出后，把主窗口这份标签关掉，避免两处各一份
       queryStore.closeTab(tab.id, { force: true });
     }
