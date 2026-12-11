@@ -48,6 +48,16 @@ export function useToast() {
         /* 通知失败不影响页面内提示 */
       }
     }
+    // 桌面外壳：窗口不在前台时同步发一条系统通知
+    const shellNotify = (window as unknown as { __DBX_SHELL__?: { notify?: (title: string, body: string) => void } }).__DBX_SHELL__;
+    const shellActive = (window as unknown as { __DBX_SHELL_ACTIVE__?: boolean }).__DBX_SHELL_ACTIVE__;
+    if (shellNotify?.notify && typeof msg === "string" && msg.trim() && (document.hidden || !document.hasFocus() || shellActive === false)) {
+      try {
+        shellNotify.notify("DBX", msg.trim().slice(0, 200));
+      } catch {
+        /* 通知失败不影响页面内提示 */
+      }
+    }
     toastState.message.value = msg;
     toastState.action.value = action;
     toastState.visible.value = true;
