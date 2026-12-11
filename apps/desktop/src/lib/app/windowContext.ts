@@ -82,7 +82,8 @@ export function decodeFloatingPluginContext(raw: string | undefined): Record<str
 
 export function resolveWindowContext(): WindowContext {
   if (cachedContext) return cachedContext;
-  if (!isTauriRuntime()) {
+  const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: unknown } }).__DBX_SHELL__;
+  if (!isTauriRuntime() && !shellWindowBridge) {
     cachedContext = { kind: "main", windowLabel: "main" };
     return cachedContext;
   }

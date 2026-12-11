@@ -449,6 +449,19 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
       return;
     }`,
   },
+  // 壳内也要能识别「独立窗口」上下文：原本非 Tauri 一律当成主窗口，
+  // 导致拖出/新窗口打开后显示的是完整应用而不是单个标签。
+  {
+    file: "apps/desktop/src/lib/app/windowContext.ts",
+    name: "shell-window-context",
+    from: `export function resolveWindowContext(): WindowContext {
+  if (cachedContext) return cachedContext;
+  if (!isTauriRuntime()) {`,
+    to: `export function resolveWindowContext(): WindowContext {
+  if (cachedContext) return cachedContext;
+  const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: unknown } }).__DBX_SHELL__;
+  if (!isTauriRuntime() && !shellWindowBridge) {`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
