@@ -430,6 +430,25 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
       "  }\n" +
       "  if (event.detail >= 2) {",
   },
+  // 右键「在新窗口打开」：原本走 tabWindowTransfer（Tauri 专用，壳内直接 return）。
+  // 壳内改成派发应用自己的 detach 请求事件，复用已接好的壳开窗通道。
+  {
+    file: "apps/desktop/src/composables/useTabWindowTransfer.ts",
+    name: "shell-open-tabs-in-new-window",
+    from: `  async function openTabsInNewWindow(tabs: readonly QueryTab[]) {
+    if (!isTauriRuntime()) return;`,
+    to: `  async function openTabsInNewWindow(tabs: readonly QueryTab[]) {
+    // 桌面外壳：没有 Tauri 的窗口迁移，直接走应用自身的 detach 请求（壳负责开窗）
+    const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__;
+    if (!isTauriRuntime()) {
+      if (shellWindowBridge?.openWindow) {
+        for (const tab of tabs) {
+          window.dispatchEvent(new CustomEvent("dbx:detach-tab-request", { detail: { tabId: tab.id } }));
+        }
+      }
+      return;
+    }`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",

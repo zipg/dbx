@@ -716,7 +716,16 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   }
 
   async function openTabsInNewWindow(tabs: readonly QueryTab[]) {
-    if (!isTauriRuntime()) return;
+    // 桌面外壳：没有 Tauri 的窗口迁移，直接走应用自身的 detach 请求（壳负责开窗）
+    const shellWindowBridge = (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__;
+    if (!isTauriRuntime()) {
+      if (shellWindowBridge?.openWindow) {
+        for (const tab of tabs) {
+          window.dispatchEvent(new CustomEvent("dbx:detach-tab-request", { detail: { tabId: tab.id } }));
+        }
+      }
+      return;
+    }
     const payload = createTabWindowGroupTransfer(tabs, currentWindowLabel.value, queryStore.activeTabId);
     if (!payload) return;
     const created = await createDetachedTabWindow(payload);
