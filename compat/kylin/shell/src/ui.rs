@@ -280,19 +280,6 @@ pub fn run(
                 });
             }
 
-            {
-                // 把真实运行环境告诉页面（「关于」里显示桌面端 + 架构 + build）
-                let info = serde_json::json!({
-                    "runtime": "desktop",
-                    "osName": "Linux",
-                    "osVersion": linux_release_pretty(),
-                    "arch": std::env::consts::ARCH,
-                    "build": crate::render::BUILD_TAG,
-                });
-                let script = format!("window.__DBX_SHELL_INFO__ = {info};");
-                webview.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
-            }
-
             webview.load_uri(&format!("http://127.0.0.1:{}/", launch.port));
 
         });
@@ -352,6 +339,22 @@ fn build_window(
         ucm.register_script_message_handler("dbxShell");
         ucm.add_script(&UserScript::new(
             SHELL_BRIDGE_JS,
+            UserContentInjectedFrames::AllFrames,
+            UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        ));
+        // 「关于」里的运行环境：必须在文档开始时就存在（load 之前 run_javascript 会被丢弃）
+        let info = serde_json::json!({
+            "runtime": "desktop",
+            "osName": linux_release_pretty(),
+            "osVersion": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "build": crate::render::BUILD_TAG,
+        });
+        let info_js = format!("window.__DBX_SHELL_INFO__ = {info};");
+        ucm.add_script(&UserScript::new(
+            &info_js,
             UserContentInjectedFrames::AllFrames,
             UserScriptInjectionTime::Start,
             &[],

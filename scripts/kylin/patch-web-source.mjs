@@ -582,35 +582,47 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
 }`,
   },
   // 「关于」里的运行环境：壳内应显示桌面端 + 真实架构，而不是“Web 版 / 未知”
+  // 直接改数据源：About 的所有消费者都读 getAppSupportInfo
   {
-    file: "apps/desktop/src/lib/app/supportInfo.ts",
-    name: "shell-support-info",
-    alreadyWhen: "shellSupportOverride",
-    from: "export function buildAppSupportInfoRows(info: AppSupportInfo, labels: AppSupportInfoLabels): AppSupportInfoRow[] {",
-    to: "export function buildAppSupportInfoRows(infoInput: AppSupportInfo, labels: AppSupportInfoLabels): AppSupportInfoRow[] {\n  const info = applyShellSupportOverride(infoInput as unknown as Record<string, unknown>) as unknown as AppSupportInfo;",
-  },
-  {
-    file: "apps/desktop/src/lib/app/supportInfo.ts",
-    name: "shell-support-info-helper",
-    alreadyWhen: "function applyShellSupportOverride",
-    from: "export function buildAppSupportInfoRows(",
-    to: `// 桌面外壳注入的运行环境（见壳 run_javascript 设置 window.__DBX_SHELL_INFO__）
-function applyShellSupportOverride<T extends Record<string, unknown>>(info: T): T {
-  const shell = (globalThis as unknown as {
+    file: "apps/desktop/src/lib/backend/http.ts",
+    name: "shell-app-support-info",
+    alreadyWhen: "shellInfoOverride",
+    from: `export async function getAppSupportInfo(): Promise<AppSupportInfo> {
+  const appVersion = await getAppVersion();
+  return {
+    appVersion,
+    runtime: "web",
+    osName: navigator.platform || "web",
+    osVersion: null,
+    arch: "",
+    userAgent: collectBrowserSupportInfo(),
+  };
+}`,
+    to: `export async function getAppSupportInfo(): Promise<AppSupportInfo> {
+  const appVersion = await getAppVersion();
+  // 桌面外壳：报告真实运行环境（壳在页面加载前注入 window.__DBX_SHELL_INFO__）
+  const shellInfoOverride = (globalThis as unknown as {
     __DBX_SHELL_INFO__?: { runtime?: string; osName?: string; osVersion?: string; arch?: string; build?: string };
   }).__DBX_SHELL_INFO__;
-  if (!shell) return info;
+  if (shellInfoOverride) {
+    return {
+      appVersion: shellInfoOverride.build || appVersion,
+      runtime: "desktop",
+      osName: shellInfoOverride.osName || "Linux",
+      osVersion: shellInfoOverride.osVersion ?? null,
+      arch: shellInfoOverride.arch || "",
+      userAgent: collectBrowserSupportInfo(),
+    };
+  }
   return {
-    ...info,
-    runtime: "desktop",
-    ...(shell.osName ? { osName: shell.osName } : {}),
-    ...(shell.osVersion ? { osVersion: shell.osVersion } : {}),
-    ...(shell.arch ? { arch: shell.arch } : {}),
-    ...(shell.build ? { appVersion: shell.build } : {}),
-  } as T;
-}
-
-export function buildAppSupportInfoRows(`,
+    appVersion,
+    runtime: "web",
+    osName: navigator.platform || "web",
+    osVersion: null,
+    arch: "",
+    userAgent: collectBrowserSupportInfo(),
+  };
+}`,
   },
   {
     file: "apps/desktop/src/App.vue",
