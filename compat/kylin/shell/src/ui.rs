@@ -88,6 +88,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     openWindow: function (label, url) { post("open-window:" + String(label) + "|" + String(url)); },
     closeWindow: function (label) { post("close-window:" + String(label)); },
     focusWindow: function (label) { post("focus-window:" + String(label)); },
+    moveWindow: function (x, y) { post("move:" + Math.round(x) + ":" + Math.round(y)); },
     resize: function (direction) {
       var pointer = window.__dbxPointer || { x: 0, y: 0 };
       post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
@@ -418,6 +419,12 @@ fn build_window(
                         // 1 = 左键；坐标来自前端 mousedown 的 screenX/Y，GTK 接管后续拖动。
                         window_for_bridge.begin_resize_drag(edge, 1, x, y, gtk::current_event_time());
                     }
+                }
+                other if other.starts_with("move:") => {
+                    let mut parts = other.trim_start_matches("move:").split(':');
+                    let x = parts.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                    let y = parts.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                    window_for_bridge.begin_move_drag(1, x, y, gtk::current_event_time());
                 }
                 other => {
                     if let Some(rest) = other.strip_prefix("drag:") {
@@ -1076,6 +1083,13 @@ fn open_secondary_window(
                     } else {
                         window_for_bridge.maximize();
                     }
+                    return;
+                }
+                if let Some(rest) = message.strip_prefix("move:") {
+                    let mut parts = rest.split(':');
+                    let x = parts.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                    let y = parts.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                    window_for_bridge.begin_move_drag(1, x, y, gtk::current_event_time());
                     return;
                 }
                 if let Some(rest) = message.strip_prefix("resize:") {
