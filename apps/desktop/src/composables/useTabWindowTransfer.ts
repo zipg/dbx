@@ -122,12 +122,23 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   let closingEmptyWindow = false;
 
   async function closeEmptyWorkspaceWindow() {
-    const canClose = () => isTauriRuntime() && currentWindowLabel.value.startsWith("dbx-tab-") && queryStore.isOpenTabsLoaded && queryStore.tabs.length === 0 && options.canCloseEmptyWindow?.() !== false && !tabWindowTransferListenerUnmounted;
+    const shellCloseEmptyBridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+    const canClose = () =>
+      (isTauriRuntime() || Boolean(shellCloseEmptyBridge?.closeWindow)) &&
+      (currentWindowLabel.value.startsWith("dbx-tab-") || currentWindowLabel.value.startsWith("detached-tab-")) &&
+      queryStore.isOpenTabsLoaded &&
+      queryStore.tabs.length === 0 &&
+      options.canCloseEmptyWindow?.() !== false &&
+      !tabWindowTransferListenerUnmounted;
     if (closingEmptyWindow || !canClose()) return;
     closingEmptyWindow = true;
     try {
       await queryStore.flushPendingPersist();
-      if (canClose()) await requestAppClose();
+      if (canClose()) {
+        const bridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+        if (bridge?.closeWindow) bridge.closeWindow(currentWindowLabel.value);
+        else await requestAppClose();
+      }
     } catch (error) {
       console.warn("[DBX][workspace:close-empty:error]", error);
     } finally {

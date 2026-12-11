@@ -896,6 +896,12 @@ async function persistDetachedReturnRequest(reason: "return" | "close") {
     const handoff = await queryStore.prepareDetachedTab(detachedContextTabId, { activeOutputView: activeOutputView.value });
     await api.saveDetachedTabHandoff(detachedContextTabId, handoff);
     detachedCloseInProgress = true;
+    // 壳内：没有窗口迁移协议，「返回主窗口」退化为关闭本窗口（标签内容已写回 handoff）
+    const shellDetachedReturnBridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+    if (shellDetachedReturnBridge?.closeWindow) {
+      shellDetachedReturnBridge.closeWindow(windowLabel.value);
+      return;
+    }
     await emitDetachedEvent("dbx:detached-tab-return-requested", { tabId: detachedContextTabId, revision: handoff.revision, reason });
   } catch (error: any) {
     detachedCloseInProgress = false;
@@ -1017,8 +1023,12 @@ async function initDetachedWindow() {
   await queryStore.adoptDetachedTab(handoff);
   await queryStore.hydrateSavedSqlTabs();
   if (handoff.runtime.activeOutputView) activeOutputView.value = handoff.runtime.activeOutputView;
-  const { emit } = await import("@tauri-apps/api/event");
-  await emit("dbx:detached-tab-ready", { tabId: detachedContextTabId, revision: handoff.revision });
+  // 壳内没有 Tauri 事件总线：跳过 emit（否则抛错会打断后续初始化）
+  const shellDetachedSafeEmit = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+  if (!shellDetachedSafeEmit) {
+    const { emit } = await import("@tauri-apps/api/event");
+    await emit("dbx:detached-tab-ready", { tabId: detachedContextTabId, revision: handoff.revision });
+  }
 }
 
 async function setupDetachedWindowEvents() {

@@ -474,6 +474,62 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
     }
     if (!result.opened) {`,
   },
+  // 独立窗口：Tauri 的 emit/listen 在壳内必抛，后续事件绑定会被打断（按钮/拖动全失效）
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-detached-init-no-emit",
+    alreadyWhen: "shellDetachedSafeEmit",
+    from: `  const { emit } = await import("@tauri-apps/api/event");
+  await emit("dbx:detached-tab-ready", { tabId: detachedContextTabId, revision: handoff.revision });`,
+    to: `  // 壳内没有 Tauri 事件总线：跳过 emit（否则抛错会打断后续初始化）
+  const shellDetachedSafeEmit = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+  if (!shellDetachedSafeEmit) {
+    const { emit } = await import("@tauri-apps/api/event");
+    await emit("dbx:detached-tab-ready", { tabId: detachedContextTabId, revision: handoff.revision });
+  }`,
+  },
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-detached-return",
+    alreadyWhen: "shellDetachedReturnBridge",
+    from: `    detachedCloseInProgress = true;
+    await emitDetachedEvent("dbx:detached-tab-return-requested", { tabId: detachedContextTabId, revision: handoff.revision, reason });`,
+    to: `    detachedCloseInProgress = true;
+    // 壳内：没有窗口迁移协议，「返回主窗口」退化为关闭本窗口（标签内容已写回 handoff）
+    const shellDetachedReturnBridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+    if (shellDetachedReturnBridge?.closeWindow) {
+      shellDetachedReturnBridge.closeWindow(windowLabel.value);
+      return;
+    }
+    await emitDetachedEvent("dbx:detached-tab-return-requested", { tabId: detachedContextTabId, revision: handoff.revision, reason });`,
+  },
+  {
+    file: "apps/desktop/src/composables/useTabWindowTransfer.ts",
+    name: "shell-close-empty-window",
+    alreadyWhen: "shellCloseEmptyBridge",
+    from: `    const canClose = () => isTauriRuntime() && currentWindowLabel.value.startsWith("dbx-tab-") && queryStore.isOpenTabsLoaded && queryStore.tabs.length === 0 && options.canCloseEmptyWindow?.() !== false && !tabWindowTransferListenerUnmounted;`,
+    to: `    const shellCloseEmptyBridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+    const canClose = () =>
+      (isTauriRuntime() || Boolean(shellCloseEmptyBridge?.closeWindow)) &&
+      (currentWindowLabel.value.startsWith("dbx-tab-") || currentWindowLabel.value.startsWith("detached-tab-")) &&
+      queryStore.isOpenTabsLoaded &&
+      queryStore.tabs.length === 0 &&
+      options.canCloseEmptyWindow?.() !== false &&
+      !tabWindowTransferListenerUnmounted;`,
+  },
+  {
+    file: "apps/desktop/src/composables/useTabWindowTransfer.ts",
+    name: "shell-close-empty-window-action",
+    alreadyWhen: "if (bridge?.closeWindow) bridge.closeWindow",
+    from: `      await queryStore.flushPendingPersist();
+      if (canClose()) await requestAppClose();`,
+    to: `      await queryStore.flushPendingPersist();
+      if (canClose()) {
+        const bridge = (window as unknown as { __DBX_SHELL__?: { closeWindow?: (label: string) => void } }).__DBX_SHELL__;
+        if (bridge?.closeWindow) bridge.closeWindow(currentWindowLabel.value);
+        else await requestAppClose();
+      }`,
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
