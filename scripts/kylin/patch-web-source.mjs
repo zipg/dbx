@@ -274,7 +274,7 @@ if (typeof window !== "undefined") {
     }
     if (payload.kind === "too-large") {
       const name = payload.name || payload.path || "";
-      toast(t("sqlFileTree.openFailedGeneric", { message: `${name} > ${payload.limitMb}MB` }), 6000);
+      toast(t("sqlFileTree.openFailedGeneric", { message: "\${name} > \${payload.limitMb}MB" }), 6000);
       return;
     }
     if (payload.kind === "url" && payload.url) {
