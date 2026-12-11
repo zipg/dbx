@@ -432,6 +432,27 @@ fn build_window(
     }
     // 屏蔽 WebKit 默认右键菜单（返回/前进/重新加载）：应用自己的菜单是 HTML 的，不受影响
     webview.connect_context_menu(|_, _, _, _| true);
+    {
+        // target=_blank / window.open：WebKit 会请求新窗口。外部链接交系统浏览器，
+        // 同源地址开二级窗口（否则插件页的「源码仓库/主页」点了没反应）。
+        let app_for_new = app.clone();
+        let context_for_new = context.clone();
+        let windows_for_new = windows.clone();
+        let origin_for_new = format!("http://127.0.0.1:{}", launch.port);
+        webview.connect_create(move |_, action| {
+            let uri = action.request().and_then(|request| request.uri());
+            if let Some(uri) = uri {
+                if uri.starts_with(&origin_for_new) {
+                    open_secondary_window(&app_for_new, &context_for_new, &format!("popup-{uri}"), &uri, windows_for_new.clone());
+                } else if uri.starts_with("http://") || uri.starts_with("https://") {
+                    if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
+                        eprintln!("[dbx-shell] 无法打开外部链接 {uri}: {error}");
+                    }
+                }
+            }
+            None
+        });
+    }
     attach_render_diagnostics(&webview, data_dir.clone());
     if let Some(manager) = &cookie_manager {
         // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
