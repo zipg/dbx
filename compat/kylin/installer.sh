@@ -183,6 +183,18 @@ MimeType=text/x-sql;application/sql;x-scheme-handler/dbx;
 EOF
 update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
 
+# 把图标装进 hicolor 主题：某些面板（UKUI/Deepin 托盘）只认主题名，不认 SNI pixmap
+ICON_SRC="$APP_DIR/share/icons/dbx.png"
+if [ -f "$ICON_SRC" ]; then
+  for size in 22 24 32 48 64 128 256; do
+    icon_dir="$HOME/.local/share/icons/hicolor/${size}x${size}/apps"
+    mkdir -p "$icon_dir"
+    cp -f "$ICON_SRC" "$icon_dir/dbx.png"
+  done
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+  info "已注册图标到 hicolor 主题（dbx）"
+fi
+
 # 桌面图标：麒麟/UOS 的桌面目录名可能是 Desktop 或「桌面」，优先问 xdg-user-dir。
 if [ "$NO_DESKTOP_ICON" = 0 ]; then
   desktop_target=""

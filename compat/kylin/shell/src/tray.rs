@@ -32,9 +32,9 @@ impl Tray for DbxTray {
     }
 
     fn icon_name(&self) -> String {
-        // 面板优先按主题名找图标；找不到会退回默认程序图标。
-        // 我们只提供 pixmap（下面），这里留空，避免被主题名覆盖。
-        String::new()
+        // 安装器会把图标注册到 hicolor 主题（hicolor/*/apps/dbx.png），
+        // 面板既可用主题名、也可用下面的 pixmap。
+        "dbx".to_string()
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
