@@ -464,6 +464,18 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
   },
   {
     file: "apps/desktop/src/App.vue",
+    name: "shell-detach-close-source-tab",
+    from: `    const result = await openDetachedTabWindow(tab.id, tab.title, position);
+    if (!result.opened) {`,
+    to: `    const result = await openDetachedTabWindow(tab.id, tab.title, position);
+    if (result.opened && shellBridge?.openWindow && !tab.externalSqlPath) {
+      // 壳内没有窗口迁移协议：独立窗口开出后，把主窗口这份标签关掉，避免两处各一份
+      queryStore.closeTab(tab.id, { force: true });
+    }
+    if (!result.opened) {`,
+  },
+  {
+    file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
     from: ':show-logout="!isDesktop && needsAuth"',
     to: ':show-logout="!isDesktop && needsAuth && !isEmbeddedShell"',
