@@ -14,15 +14,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const MARKER = "dbx-kylin-polyfill";
-const FLAG = `window.__DBX_EMBEDDED_SHELL__ = true;
-/* 壳内没有 Tauri：给残留的 invoke 调用一个无害搭桥，避免运行时报错 */
-if (!window.__TAURI_INTERNALS__) {
-  window.__TAURI_INTERNALS__ = {
-    invoke: function () { return Promise.resolve(undefined); },
-    transformCallback: function () { return 0; },
-    metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
-  };
-}`;
+// 不要伪造 __TAURI_INTERNALS__：isTauriRuntime() 正是判断这个对象是否存在，
+// 伪造会让整个应用走进 Tauri 分支（迁移向导、invoke 返回 undefined 等）。
+const FLAG = "window.__DBX_EMBEDDED_SHELL__ = true;";
 const BANNER_RULE_FROM =
   'const dismissedDegraded = report.tier === "degraded" && storage("localStorage", BANNER_KEY) === "1";';
 const BANNER_RULE_TO =
