@@ -14,7 +14,15 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const MARKER = "dbx-kylin-polyfill";
-const FLAG = "window.__DBX_EMBEDDED_SHELL__ = true;";
+const FLAG = `window.__DBX_EMBEDDED_SHELL__ = true;
+/* 壳内没有 Tauri：给残留的 invoke 调用一个无害搭桥，避免运行时报错 */
+if (!window.__TAURI_INTERNALS__) {
+  window.__TAURI_INTERNALS__ = {
+    invoke: function () { return Promise.resolve(undefined); },
+    transformCallback: function () { return 0; },
+    metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+  };
+}`;
 const BANNER_RULE_FROM =
   'const dismissedDegraded = report.tier === "degraded" && storage("localStorage", BANNER_KEY) === "1";';
 const BANNER_RULE_TO =
@@ -148,21 +156,6 @@ if (!headMatch) {
 if (!html.includes(FLAG)) {
   const insertAt = headMatch.index + headMatch[0].length;
   html = `${html.slice(0, insertAt)}\n<script>${FLAG}</script>${html.slice(insertAt)}`;
-}
-if (!html.includes("__TAURI_INTERNALS__") && html.includes("__DBX_EMBEDDED_SHELL__")) {
-  const stub = `<script>/* DBX: 壳内没有 Tauri，给残留调用一个无害的搭桥 */
-if (window.__DBX_EMBEDDED_SHELL__ && !window.__TAURI_INTERNALS__) {
-  window.__TAURI_INTERNALS__ = {
-    invoke: function () { return Promise.resolve(undefined); },
-    transformCallback: function () { return 0; },
-    metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
-  };
-}
-</script>
-`;
-  const head = html.match(/<head[^>]*>/i);
-  const insertAt = head.index + head[0].length;
-  html = `${html.slice(0, insertAt)}\n${stub}${html.slice(insertAt)}`;
 }
 if (!html.includes("window.__dbxSmoke = state")) {
   const head = html.match(/<head[^>]*>/i);
