@@ -19,7 +19,7 @@ pub enum TrayCommand {
 
 struct DbxTray {
     tx: Sender<TrayCommand>,
-    icon: Option<Icon>,
+    icons: Vec<Icon>,
 }
 
 impl Tray for DbxTray {
@@ -32,11 +32,13 @@ impl Tray for DbxTray {
     }
 
     fn icon_name(&self) -> String {
-        "dbx".to_string()
+        // 面板优先按主题名找图标；找不到会退回默认程序图标。
+        // 我们只提供 pixmap（下面），这里留空，避免被主题名覆盖。
+        String::new()
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        self.icon.clone().map(|icon| vec![icon]).unwrap_or_default()
+        self.icons.clone()
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -66,23 +68,30 @@ impl Tray for DbxTray {
 
 /// 启动托盘服务（在后台线程跑 dbus 循环）。返回 false 表示初始化失败（不影响主程序）。
 pub fn spawn(icon_path: Option<&Path>, tx: Sender<TrayCommand>) -> bool {
-    let icon = icon_path.and_then(load_icon);
-    if icon.is_none() {
-        eprintln!("[dbx-shell] 托盘图标加载失败，使用主题图标名 dbx");
+    let icons = icon_path.map(load_icons).unwrap_or_default();
+    if icons.is_empty() {
+        eprintln!("[dbx-shell] 托盘图标加载失败，托盘将使用面板默认图标");
+    } else {
+        eprintln!("[dbx-shell] 托盘图标已加载 {} 个尺寸", icons.len());
     }
-    let service = TrayService::new(DbxTray { tx, icon });
+    let service = TrayService::new(DbxTray { tx, icons });
     service.spawn();
     true
 }
 
-fn load_icon(path: &Path) -> Option<Icon> {
-    let image = image::open(path).ok()?.to_rgba8();
-    let (width, height) = image.dimensions();
-    let mut data = Vec::with_capacity((width * height * 4) as usize);
-    for pixel in image.pixels() {
-        let [r, g, b, a] = pixel.0;
-        // SNI 要求 ARGB32（网络字节序）
-        data.extend_from_slice(&[a, r, g, b]);
+/// 面板通常按 22/24/32 取图标，尺寸差太多会被缩放成糊图或直接忽略。
+/// 这里输出一组贴近面板尺寸的 pixmap。
+fn load_icons(path: &Path) -> Vec<Icon> {
+    let Ok(source) = image::open(path) else { return Vec::new() };
+    let mut icons = Vec::new();
+    for size in [22u32, 24, 32, 48] {
+        let scaled = source.resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8();
+        let mut data = Vec::with_capacity((size * size * 4) as usize);
+        for pixel in scaled.pixels() {
+            let [r, g, b, a] = pixel.0;
+            data.extend_from_slice(&[a, r, g, b]);
+        }
+        icons.push(Icon { width: size as i32, height: size as i32, data });
     }
-    Some(Icon { width: width as i32, height: height as i32, data })
+    icons
 }

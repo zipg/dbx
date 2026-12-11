@@ -387,6 +387,22 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
   }
 `,
   },
+  // 多窗口入口：壳内也允许「在新窗口打开」（原本只给 Tauri 桌面端）
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-bridge-const",
+    from: "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);",
+    to:
+      "const isEmbeddedShell = typeof window !== \"undefined\" && Boolean((window as unknown as { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__);\n" +
+      "// 壳的消息桥（开窗/通知/剪贴板/关闭）\n" +
+      "const shellBridge = typeof window !== \"undefined\" ? (window as unknown as { __DBX_SHELL__?: { openWindow?: (label: string, url: string) => void } }).__DBX_SHELL__ : undefined;",
+  },
+  {
+    file: "apps/desktop/src/App.vue",
+    name: "shell-can-detach-tabs",
+    from: ':can-detach-tabs="isDesktop"',
+    to: ':can-detach-tabs="isDesktop || Boolean(shellBridge)"',
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
