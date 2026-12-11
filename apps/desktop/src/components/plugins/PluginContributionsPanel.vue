@@ -1455,14 +1455,14 @@ onBeforeUnmount(() => {
     <Tabs v-model="activeSection" class="min-h-0 flex-1 gap-3">
       <TabsList class="flex min-h-9 w-full shrink-0 flex-wrap gap-1 group-data-horizontal/tabs:h-auto">
         <TabsTrigger value="marketplace" class="h-7 min-w-0 max-w-full flex-auto text-xs"
-          ><Store class="size-3.5" /><span class="truncate">{{ t("pluginPlatform.marketplace") }}</span></TabsTrigger
+          ><Store class="size-3.5" /><span class="whitespace-nowrap">{{ t("pluginPlatform.marketplace") }}</span></TabsTrigger
         >
         <TabsTrigger value="installed" class="h-7 min-w-0 max-w-full flex-auto text-xs">
-          <PackageCheck class="size-3.5" /><span class="truncate">{{ t("pluginPlatform.installed") }}</span>
+          <PackageCheck class="size-3.5" /><span class="whitespace-nowrap">{{ t("pluginPlatform.installed") }}</span>
           <span v-if="installedUpdateCount" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-amber-950 dark:text-amber-950">{{ installedUpdateCount > 99 ? "99+" : installedUpdateCount }}</span>
         </TabsTrigger>
         <TabsTrigger value="settings" class="h-7 min-w-0 max-w-full flex-auto text-xs"
-          ><Settings2 class="size-3.5" /><span class="truncate">{{ t("pluginPlatform.settings") }}</span></TabsTrigger
+          ><Settings2 class="size-3.5" /><span class="whitespace-nowrap">{{ t("pluginPlatform.settings") }}</span></TabsTrigger
         >
       </TabsList>
 
@@ -2221,7 +2221,7 @@ onBeforeUnmount(() => {
               >
             </div>
             <Tabs default-value="overview" class="w-full">
-              <TabsList class="mb-4 grid h-auto w-full grid-cols-4">
+              <TabsList class="mb-4 grid h-auto w-full grid-cols-4 gap-1 [&>button]:px-2 [&>button]:whitespace-nowrap">
                 <TabsTrigger value="overview" class="text-xs">{{ t("pluginPlatform.pluginDetailsOverview") }}</TabsTrigger>
                 <TabsTrigger value="updates" class="text-xs">{{ t("pluginPlatform.pluginDetailsUpdates") }}</TabsTrigger>
                 <TabsTrigger value="permissions" class="text-xs">{{ t("pluginPlatform.pluginDetailsPermissions") }}</TabsTrigger>

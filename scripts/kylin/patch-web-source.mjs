@@ -530,6 +530,36 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
         else await requestAppClose();
       }`,
   },
+  // 插件中心：顶部三个 tab 不再截断（壳内容器更窄）
+  {
+    file: "apps/desktop/src/components/plugins/PluginContributionsPanel.vue",
+    name: "shell-plugin-tabs-nowrap",
+    alreadyWhen: '<span class="whitespace-nowrap">{{ t("pluginPlatform.marketplace") }}</span>',
+    from: '<Store class="size-3.5" /><span class="truncate">{{ t("pluginPlatform.marketplace") }}</span>',
+    to: '<Store class="size-3.5" /><span class="whitespace-nowrap">{{ t("pluginPlatform.marketplace") }}</span>',
+  },
+  {
+    file: "apps/desktop/src/components/plugins/PluginContributionsPanel.vue",
+    name: "shell-plugin-installed-tab-nowrap",
+    alreadyWhen: '<span class="whitespace-nowrap">{{ t("pluginPlatform.installed") }}</span>',
+    from: '<span class="truncate">{{ t("pluginPlatform.installed") }}</span>',
+    to: '<span class="whitespace-nowrap">{{ t("pluginPlatform.installed") }}</span>',
+  },
+  {
+    file: "apps/desktop/src/components/plugins/PluginContributionsPanel.vue",
+    name: "shell-plugin-settings-tab-nowrap",
+    alreadyWhen: '<span class="whitespace-nowrap">{{ t("pluginPlatform.settings") }}</span>',
+    from: '<Settings2 class="size-3.5" /><span class="truncate">{{ t("pluginPlatform.settings") }}</span>',
+    to: '<Settings2 class="size-3.5" /><span class="whitespace-nowrap">{{ t("pluginPlatform.settings") }}</span>',
+  },
+  // 插件详情 4 个 tab：加间距与内边距，避免「权限与兼容性」贴住相邻项
+  {
+    file: "apps/desktop/src/components/plugins/PluginContributionsPanel.vue",
+    name: "shell-plugin-detail-tabs-spacing",
+    alreadyWhen: 'grid-cols-4 gap-1',
+    from: '<TabsList class="mb-4 grid h-auto w-full grid-cols-4">',
+    to: '<TabsList class="mb-4 grid h-auto w-full grid-cols-4 gap-1 [&>button]:px-2 [&>button]:whitespace-nowrap">',
+  },
   {
     file: "apps/desktop/src/App.vue",
     name: "hide-web-logout-in-shell",
