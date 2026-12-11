@@ -280,6 +280,19 @@ pub fn run(
                 });
             }
 
+            {
+                // 把真实运行环境告诉页面（「关于」里显示桌面端 + 架构 + build）
+                let info = serde_json::json!({
+                    "runtime": "desktop",
+                    "osName": "Linux",
+                    "osVersion": linux_release_pretty(),
+                    "arch": std::env::consts::ARCH,
+                    "build": crate::render::BUILD_TAG,
+                });
+                let script = format!("window.__DBX_SHELL_INFO__ = {info};");
+                webview.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
+            }
+
             webview.load_uri(&format!("http://127.0.0.1:{}/", launch.port));
 
         });
@@ -1190,4 +1203,25 @@ fn clipboard_self_test(data_dir: &Path) {
         eprintln!("[dbx-shell] 剪贴板自检：text={text:?}");
         crate::render::log(&data_dir, &format!("剪贴板自检：text={text:?}"));
     });
+}
+
+/// 读 /etc/os-release 拼出可读的系统名（如 “Kylin Linux Advanced Server V10 (SP1)”）。
+fn linux_release_pretty() -> String {
+    let raw = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let mut name = String::new();
+    let mut version = String::new();
+    for line in raw.lines() {
+        if let Some(value) = line.strip_prefix("PRETTY_NAME=") {
+            name = value.trim_matches('"').to_string();
+        } else if let Some(value) = line.strip_prefix("VERSION=") {
+            version = value.trim_matches('"').to_string();
+        }
+    }
+    if !name.is_empty() {
+        name
+    } else if !version.is_empty() {
+        version
+    } else {
+        "Linux".to_string()
+    }
 }
