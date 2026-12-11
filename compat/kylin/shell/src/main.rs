@@ -70,17 +70,24 @@ pub fn open_target_from_arg(raw: &str) -> Option<serde_json::Value> {
     read_file_target(raw)
 }
 
-/// 把命令行里的文件路径读成前端可直接打开的目标（大小上限 32MB，非 UTF-8 用有损替换）。
+/// 把命令行里的文件路径读成前端可直接打开的目标（大小上限 64MB，非 UTF-8 用有损替换）。
 fn read_file_target(raw: &str) -> Option<serde_json::Value> {
-    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
     let path = PathBuf::from(raw);
     if !path.is_file() {
         return None;
     }
     let metadata = std::fs::metadata(&path).ok()?;
     if metadata.len() > MAX_BYTES {
-        eprintln!("[dbx-shell] 文件过大，跳过: {}", path.display());
-        return None;
+        // 不静默丢弃：交给前端提示用户（否则“双击没反应”）
+        eprintln!("[dbx-shell] 文件过大，跳过: {}（{} 字节）", path.display(), metadata.len());
+        let name = path.file_name().map(|value| value.to_string_lossy().to_string()).unwrap_or_default();
+        return Some(serde_json::json!({
+            "kind": "too-large",
+            "path": path.display().to_string(),
+            "name": name,
+            "limitMb": MAX_BYTES / (1024 * 1024),
+        }));
     }
     let bytes = std::fs::read(&path).ok()?;
     let content = String::from_utf8_lossy(&bytes).to_string();

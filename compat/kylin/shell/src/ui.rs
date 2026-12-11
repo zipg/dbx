@@ -77,6 +77,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
   function post(message) {
     try { window.webkit.messageHandlers.dbxShell.postMessage(message); } catch (ignored) {}
   }
+  var dragOrigin = null;
   window.__DBX_SHELL__ = {
     isShell: true,
     minimize: function () { post("minimize"); },
@@ -92,6 +93,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
       post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
     },
   };
+  document.addEventListener("mouseup", function () { dragOrigin = null; }, true);
   document.addEventListener(
     "mousedown",
     function (event) {
@@ -104,7 +106,22 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
       if (target.closest("button, a, input, select, textarea, label, summary, [role=\"button\"], [role=\"menuitem\"], [data-slot=\"button\"]")) { return; }
       var region = target.closest("[data-tauri-drag-region]");
       if (!region) { return; }
-      post("drag:" + Math.round(event.screenX) + ":" + Math.round(event.screenY));
+      // 不要立刻开始拖动：GTK 一旦 begin_move_drag 就抢走指针，
+      // 单击/双击（最大化/还原）永远收不到第二次点击。改成移动超过阈值才拖。
+      dragOrigin = { x: event.screenX, y: event.screenY };
+    },
+    true,
+  );
+  document.addEventListener(
+    "mousemove",
+    function (event) {
+      if (!dragOrigin) { return; }
+      var dx = event.screenX - dragOrigin.x;
+      var dy = event.screenY - dragOrigin.y;
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) { return; }
+      var origin = dragOrigin;
+      dragOrigin = null;
+      post("drag:" + Math.round(origin.x) + ":" + Math.round(origin.y));
     },
     true,
   );
@@ -194,6 +211,7 @@ pub fn run(
             if notify_test {
                 let notification = gio::Notification::new("DBX 通知自检");
                 notification.set_body(Some("如果你看到这条通知，说明系统通知通道可用。"));
+                notification.set_icon(&gio::ThemedIcon::new("dbx"));
                 app.send_notification(Some("dbx-notify-test"), &notification);
                 crate::render::log(&data_dir, "系统通知自检已发送");
                 eprintln!("[dbx-shell] 系统通知自检已发送");
@@ -348,6 +366,7 @@ fn build_window(
                     };
                     let notification = gio::Notification::new(title);
                     notification.set_body(Some(body));
+                    notification.set_icon(&gio::ThemedIcon::new("dbx"));
                     app_for_bridge.send_notification(None, &notification);
                     crate::render::log(&data_dir_for_bridge, &format!("系统通知：{title} / {body}"));
                 }
@@ -507,6 +526,21 @@ fn build_window(
     }
 
     {
+        // 把窗口激活状态同步给页面：WebKit 里 document.hasFocus() 对未激活窗口也可能为真，
+        // 系统通知需要更可靠的判据。
+        let webview_for_focus = webview.clone();
+        window.connect_focus_in_event(move |_, _| {
+            webview_for_focus.run_javascript("window.__DBX_SHELL_ACTIVE__=true", None::<&gio::Cancellable>, |_| {});
+            glib::signal::Inhibit(false)
+        });
+        let webview_for_blur = webview.clone();
+        window.connect_focus_out_event(move |_, _| {
+            webview_for_blur.run_javascript("window.__DBX_SHELL_ACTIVE__=false", None::<&gio::Cancellable>, |_| {});
+            glib::signal::Inhibit(false)
+        });
+    }
+
+    {
         // 轮询 open-queue：二次启动转交过来的目标与激活请求
         let queue_dir = data_dir.join("open-queue");
         let sink_for_queue = sink.clone();
@@ -531,7 +565,7 @@ fn build_window(
             }
             glib::Continue(true)
         });
-        sink.attach(&webview);
+        sink.attach(&webview, &window);
         let sink_for_load = sink.clone();
         webview.connect_load_changed(move |_, event| {
             if event == webkit2gtk::LoadEvent::Finished {
@@ -680,15 +714,22 @@ struct TargetSink {
     pending: RefCell<Vec<serde_json::Value>>,
     ready: std::cell::Cell<bool>,
     view: RefCell<Option<WebView>>,
+    window: RefCell<Option<gtk::ApplicationWindow>>,
 }
 
 impl TargetSink {
     fn new(initial: Vec<serde_json::Value>) -> Rc<Self> {
-        Rc::new(Self { pending: RefCell::new(initial), ready: std::cell::Cell::new(false), view: RefCell::new(None) })
+        Rc::new(Self {
+            pending: RefCell::new(initial),
+            ready: std::cell::Cell::new(false),
+            view: RefCell::new(None),
+            window: RefCell::new(None),
+        })
     }
 
-    fn attach(&self, webview: &WebView) {
+    fn attach(&self, webview: &WebView, window: &gtk::ApplicationWindow) {
         *self.view.borrow_mut() = Some(webview.clone());
+        *self.window.borrow_mut() = Some(window.clone());
         let sink_state = Rc::new(());
         let _ = sink_state;
     }
@@ -715,6 +756,10 @@ impl TargetSink {
     }
 
     fn dispatch(&self, target: &serde_json::Value) {
+        // 从文件管理器/命令行打开时，把应用带到前台（否则窗口可能被埋在后面）
+        if let Some(window) = self.window.borrow().as_ref() {
+            window.present();
+        }
         let Some(view) = self.view.borrow().clone() else {
             eprintln!("[dbx-shell] 无 WebView 可派发，丢弃目标");
             return;

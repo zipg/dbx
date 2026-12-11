@@ -272,6 +272,11 @@ if (typeof window !== "undefined") {
       void openSqlFileFromShell({ path: payload.path, name: payload.name ?? "", content: payload.content });
       return;
     }
+    if (payload.kind === "too-large") {
+      const name = payload.name || payload.path || "";
+      toast(t("sqlFileTree.openFailedGeneric", { message: `${name} > ${payload.limitMb}MB` }), 6000);
+      return;
+    }
     if (payload.kind === "url" && payload.url) {
       const url = payload.url;
       if (url.includes("://connection/")) void openConnectionDeepLink(url);
@@ -359,7 +364,8 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
     from: "    toastState.message.value = msg;",
     to: `    // 桌面外壳：窗口不在前台时同步发一条系统通知
     const shellNotify = (window as unknown as { __DBX_SHELL__?: { notify?: (title: string, body: string) => void } }).__DBX_SHELL__;
-    if (shellNotify?.notify && typeof msg === "string" && msg.trim() && (document.hidden || !document.hasFocus())) {
+    const shellActive = (window as unknown as { __DBX_SHELL_ACTIVE__?: boolean }).__DBX_SHELL_ACTIVE__;
+    if (shellNotify?.notify && typeof msg === "string" && msg.trim() && (document.hidden || !document.hasFocus() || shellActive === false)) {
       try {
         shellNotify.notify("DBX", msg.trim().slice(0, 200));
       } catch {
@@ -402,6 +408,25 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
     name: "shell-can-detach-tabs",
     from: ':can-detach-tabs="isDesktop"',
     to: ':can-detach-tabs="isDesktop || Boolean(shellBridge)"',
+    replaceAll: true,
+  },
+  {
+    file: "apps/desktop/src/components/ui/dialog/DialogOverlay.vue",
+    name: "shell-dialog-drag-bar",
+    from: '<div v-if="isDesktop" aria-hidden="true" class="fixed inset-x-0 top-0 h-10 pointer-events-auto" data-tauri-drag-region @pointerdown="startWindowDrag" />',
+    to: '<div v-if="isDesktop || Boolean(shellDialogBridge)" aria-hidden="true" class="fixed inset-x-0 top-0 h-10 pointer-events-auto" data-tauri-drag-region @pointerdown="startWindowDrag" />',
+  },
+  {
+    file: "apps/desktop/src/components/ui/dialog/DialogOverlay.vue",
+    name: "shell-dialog-drag-bridge",
+    from: "  if (event.detail >= 2) {",
+    to:
+      "  const shellDialogBridge = typeof window !== \"undefined\" ? (window as unknown as { __DBX_SHELL__?: { toggleMaximize?: () => void } }).__DBX_SHELL__ : undefined;\n" +
+      "  if (shellDialogBridge) {\n" +
+      "    if (event.detail >= 2) shellDialogBridge.toggleMaximize?.();\n" +
+      "    return; // 拖动由外壳的 data-tauri-drag-region 监听统一处理\n" +
+      "  }\n" +
+      "  if (event.detail >= 2) {",
   },
   {
     file: "apps/desktop/src/App.vue",
@@ -455,7 +480,8 @@ for (const rule of RULES) {
     continue;
   }
 
-  await writeFile(file, source.replace(rule.from, rule.to));
+  const patched = rule.replaceAll ? source.split(rule.from).join(rule.to) : source.replace(rule.from, rule.to);
+  await writeFile(file, patched);
   console.log(`patch-web-source: [${rule.name}] 已应用`);
   changed += 1;
 }
