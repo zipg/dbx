@@ -407,9 +407,9 @@ export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
   },
   {
     file: "apps/desktop/src/App.vue",
-    name: "shell-can-detach-tabs",
-    from: ':can-detach-tabs="isDesktop"',
-    to: ':can-detach-tabs="isDesktop || Boolean(shellBridge)"',
+    name: "shell-hide-detach-entry",
+    from: ':can-detach-tabs="isDesktop || Boolean(shellBridge)"',
+    to: ':can-detach-tabs="isDesktop"',
     replaceAll: true,
   },
   {
