@@ -330,7 +330,7 @@ fn build_window(
     }
 
     let window = gtk::ApplicationWindow::new(app);
-    window.set_title("DBX");
+    window.set_title(&format!("DBX · {}", crate::render::BUILD_TAG));
     window.set_default_size(1400, 880);
     window.set_size_request(960, 620);
 
@@ -352,6 +352,10 @@ fn build_window(
         ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
             // JSC 的 Value 用 Display 取字符串（to_str 在 ValueExt trait 里，且未被 re-export）
             let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
+            let kind = message.split([':', '|']).next().unwrap_or("").to_string();
+            if !kind.is_empty() {
+                eprintln!("[dbx-shell] 桥消息: {kind}");
+            }
             match message.as_str() {
                 "minimize" => window_for_bridge.iconify(),
                 other if other.starts_with("clip|") => {
@@ -1047,7 +1051,7 @@ fn open_secondary_window(
     }
 
     let window = gtk::ApplicationWindow::new(app);
-    window.set_title("DBX");
+    window.set_title(&format!("DBX · {}", crate::render::BUILD_TAG));
     window.set_default_size(1100, 720);
     window.set_size_request(760, 600);
     window.set_decorated(false);
