@@ -120,6 +120,37 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
         return html;
       }
     }
+    // 沙箱 iframe 是 opaque origin，blob 脚本加载不了；插件本身是本机已安装/已签名资源，
+    // 壳内给它 allow-same-origin，脚本才能执行（浏览器版保持上游隔离策略不变）。
+    function relaxSandbox(frame) {
+      try {
+        var sandbox = frame.getAttribute("sandbox");
+        if (sandbox === null) { return; }
+        if (sandbox.indexOf("allow-same-origin") === -1) {
+          frame.setAttribute("sandbox", (sandbox + " allow-same-origin").trim());
+        }
+      } catch (ignored) {}
+    }
+    function watchFrames() {
+      try {
+        new MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes || [], function (node) {
+              if (node.tagName === "IFRAME") { relaxSandbox(node); }
+              else if (node.querySelectorAll) {
+                Array.prototype.forEach.call(node.querySelectorAll("iframe"), relaxSandbox);
+              }
+            });
+          });
+        }).observe(document.documentElement, { childList: true, subtree: true });
+      } catch (ignored) {}
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", watchFrames, { once: true });
+    } else {
+      watchFrames();
+    }
+
     try {
       var proto = HTMLIFrameElement.prototype;
       var desc = Object.getOwnPropertyDescriptor(proto, "srcdoc");
