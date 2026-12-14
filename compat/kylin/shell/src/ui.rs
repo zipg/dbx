@@ -94,6 +94,43 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
       post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
     },
   };
+  if (window.__DBX_PLUGIN_DEBUG__) {
+    function report(kind, text) {
+      try { post("log|" + kind + "|" + location.href.slice(0, 120) + "|" + String(text).slice(0, 400)); } catch (ignored) {}
+    }
+    window.addEventListener("error", function (event) {
+      report("error", (event && event.message) || (event && event.target && event.target.src) || "unknown");
+    }, true);
+    window.addEventListener("unhandledrejection", function (event) {
+      var reason = event && event.reason;
+      report("rejection", (reason && (reason.stack || reason.message)) || reason);
+    });
+    ["error", "warn"].forEach(function (level) {
+      var original = console[level] ? console[level].bind(console) : function () {};
+      console[level] = function () {
+        try {
+          var text = Array.prototype.map.call(arguments, function (arg) {
+            try { return typeof arg === "string" ? arg : JSON.stringify(arg); } catch (e) { return String(arg); }
+          }).join(" ");
+          report("console." + level, text);
+        } catch (ignored) {}
+        original.apply(null, arguments);
+      };
+    });
+    if (window.fetch) {
+      var originalFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        var url = typeof input === "string" ? input : (input && input.url) || "";
+        return originalFetch(input, init).then(function (response) {
+          if (!response.ok) { report("fetch", url + " -> " + response.status); }
+          return response;
+        }, function (error) {
+          report("fetch-failed", url + " -> " + (error && error.message));
+          throw error;
+        });
+      };
+    }
+  }
   document.addEventListener("mouseup", function () { dragOrigin = null; }, true);
   document.addEventListener(
     "mousedown",
@@ -147,9 +184,11 @@ pub fn run(
     new_window_url: Option<String>,
     notify_test: bool,
     clipboard_test: bool,
+    plugin_debug: bool,
 ) -> i32 {
     // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
     let sink = TargetSink::new(open_targets);
+    let plugin_debug_js = if plugin_debug { Some("window.__DBX_PLUGIN_DEBUG__ = true;".to_string()) } else { None };
     let windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>> =
         Rc::new(RefCell::new(std::collections::HashMap::new()));
     // 默认既不要系统标题栏，也不要自绘条：窗口控件由前端渲染（与官方 Tauri 版一致）。
@@ -205,7 +244,7 @@ pub fn run(
             let launch = launch_state.clone();
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
-            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone());
+            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone(), plugin_debug_js.clone());
             if clipboard_test {
                 clipboard_self_test(&data_dir);
             }
@@ -317,6 +356,7 @@ fn build_window(
     sink: Rc<TargetSink>,
     windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>>,
     new_window_url: Option<String>,
+    plugin_debug_js: Option<String>,
 ) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
     // 桌面环境常配了系统代理（UOS/麒麟自带），WebKit 默认会用代理去连本地后端，
@@ -352,6 +392,15 @@ fn build_window(
             "arch": std::env::consts::ARCH,
             "build": crate::render::BUILD_TAG,
         });
+        if let Some(debug_js) = plugin_debug_js.as_deref() {
+            ucm.add_script(&UserScript::new(
+                debug_js,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
+        }
         let info_js = format!("window.__DBX_SHELL_INFO__ = {info};");
         ucm.add_script(&UserScript::new(
             &info_js,
@@ -374,6 +423,11 @@ fn build_window(
             }
             match message.as_str() {
                 "minimize" => window_for_bridge.iconify(),
+                other if other.starts_with("log|") => {
+                    let rest = other.trim_start_matches("log|");
+                    eprintln!("[dbx-shell][plugin-debug] {rest}");
+                    crate::render::log(&data_dir_for_bridge, &format!("plugin-debug {rest}"));
+                }
                 other if other.starts_with("clip|") => {
                     let rest = other.trim_start_matches("clip|");
                     let (text, html) = rest.split_once('|').unwrap_or((rest, ""));
