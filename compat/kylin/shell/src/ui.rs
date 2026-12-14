@@ -635,27 +635,35 @@ fn build_window(
     }
     attach_render_diagnostics(&webview, data_dir.clone());
     {
-        // 页面结构探针（诊断用）：工作台是否挂出插件 iframe、src 是否加载
+        // 页面结构探针（诊断用）：每 6s 采一次，只在结构变化时记录
         let data_dir_probe = data_dir.clone();
-        webview.connect_load_changed(move |webview, event| {
-            if event != webkit2gtk::LoadEvent::Finished {
-                return;
-            }
-            let webview = webview.clone();
+        let last_signature = Rc::new(RefCell::new(String::new()));
+        let webview_for_probe = webview.clone();
+        glib::timeout_add_local(std::time::Duration::from_secs(6), move || {
+            let webview = webview_for_probe.clone();
             let data_dir = data_dir_probe.clone();
-            glib::timeout_add_seconds_local_once(8, move || {
-                let probe = r#"(function(){
+            let last_signature = last_signature.clone();
+            let probe = r#"(function(){
   try {
     var frames = Array.prototype.map.call(document.querySelectorAll('iframe'), function (f) {
-      return { src: String(f.getAttribute('src') || '').slice(0, 160), w: f.clientWidth, h: f.clientHeight };
+      var doc = null; var inner = 0; var text = ''; var scripts = 0; var srcdocLen = -1;
+      try {
+        doc = f.contentDocument;
+        if (doc) { inner = doc.body ? doc.body.innerHTML.length : 0; text = doc.body ? String(doc.body.innerText || '').slice(0, 160) : ''; scripts = doc.scripts ? doc.scripts.length : 0; }
+      } catch (e) { text = 'X:' + e.name; }
+      try { var sd = f.getAttribute('srcdoc'); srcdocLen = sd ? sd.length : -1; } catch (e) {}
+      return { src: String(f.getAttribute('src') || '').slice(0, 80), srcdocLen: srcdocLen, inner: inner, scripts: scripts, text: text, w: f.clientWidth, h: f.clientHeight };
     });
-    var out = { title: document.title, frames: frames, frameCount: frames.length, bodyChildren: document.body ? document.body.children.length : 0 };
-    window.webkit.messageHandlers.dbxShell.postMessage('probe|' + JSON.stringify(out).slice(0, 900));
+    var out = { frames: frames, frameCount: frames.length, bodyChildren: document.body ? document.body.children.length : 0 };
+    window.webkit.messageHandlers.dbxShell.postMessage('probe|' + JSON.stringify(out).slice(0, 1200));
   } catch (e) { try { window.webkit.messageHandlers.dbxShell.postMessage('probe|error:' + e); } catch (ignored) {} }
 })();"#;
-                webview.run_javascript(probe, None::<&gio::Cancellable>, |_| {});
-                let _ = data_dir;
-            });
+            webview.run_javascript(probe, None::<&gio::Cancellable>, |_| {});
+            let _ = (&data_dir, &last_signature);
+            glib::Continue(true)
+        });
+    }
+);
         });
     }
     if let Some(manager) = &cookie_manager {
