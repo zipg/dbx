@@ -98,6 +98,41 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
       post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
     },
   };
+  // WebKitGTK 不解析超大 srcdoc（插件 UI 20MB 内联 HTML），iframe 文档会是空的。
+  // 把 srcdoc 转成 Blob URL 再加载，内容与同源语义保持不变。
+  (function () {
+    function rewrite(frame) {
+      try {
+        var html = frame.getAttribute && frame.getAttribute("srcdoc");
+        if (!html || html.length < 1024) { return; }
+        var blob = new Blob([html], { type: "text/html" });
+        var url = URL.createObjectURL(blob);
+        frame.removeAttribute("srcdoc");
+        frame.setAttribute("src", url);
+      } catch (ignored) {}
+    }
+    function scan(root) {
+      if (!root || !root.querySelectorAll) { return; }
+      if (root.tagName === "IFRAME") { rewrite(root); }
+      Array.prototype.forEach.call(root.querySelectorAll("iframe"), rewrite);
+    }
+    function start() {
+      try {
+        new MutationObserver(function (records) {
+          records.forEach(function (record) {
+            Array.prototype.forEach.call(record.addedNodes || [], scan);
+          });
+        }).observe(document.documentElement, { childList: true, subtree: true });
+        scan(document.documentElement);
+      } catch (ignored) {}
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", start, { once: true });
+    } else {
+      start();
+    }
+  })();
+
   if (window.__DBX_PLUGIN_DEBUG__) {
     function report(kind, text) {
       try { post("log|" + kind + "|" + location.href.slice(0, 120) + "|" + String(text).slice(0, 400)); } catch (ignored) {}
