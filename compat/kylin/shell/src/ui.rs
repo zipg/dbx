@@ -98,39 +98,40 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
       post("resize:" + String(direction) + ":" + pointer.x + ":" + pointer.y);
     },
   };
-  // WebKitGTK 不解析超大 srcdoc（插件 UI 20MB 内联 HTML），iframe 文档会是空的。
-  // 把 srcdoc 转成 Blob URL 再加载，内容与同源语义保持不变。
+  // 插件 UI 是单个 ~20MB 的内联 <script type="module">；WebKitGTK 能渲染 21MB 文档，
+  // 但不会执行这么大的内联脚本（实测：标题出来了，脚本没跑）。
+  // 拦截 srcdoc 赋值，把超大内联脚本抽成 Blob URL 外链，文档照样内联。
   (function () {
-    function rewrite(frame) {
+    var INLINE_LIMIT = 1024 * 1024; // 1MB 以上的内联脚本才外链化
+    function externalize(html) {
       try {
-        var html = frame.getAttribute && frame.getAttribute("srcdoc");
-        if (!html || html.length < 1024) { return; }
-        var blob = new Blob([html], { type: "text/html" });
-        var url = URL.createObjectURL(blob);
-        frame.removeAttribute("srcdoc");
-        frame.setAttribute("src", url);
-      } catch (ignored) {}
+        return html.replace(/<script([^>]*)>([\s\S]*?)<\/script>/gi, function (match, attrs, body) {
+          if (body.length < INLINE_LIMIT) { return match; }
+          if (/\bsrc\s*=/i.test(attrs)) { return match; }
+          try {
+            var blob = new Blob([body], { type: "text/javascript" });
+            var url = URL.createObjectURL(blob);
+            return "<script" + attrs + ' src="' + url + '"></script>';
+          } catch (ignored) {
+            return match;
+          }
+        });
+      } catch (ignored) {
+        return html;
+      }
     }
-    function scan(root) {
-      if (!root || !root.querySelectorAll) { return; }
-      if (root.tagName === "IFRAME") { rewrite(root); }
-      Array.prototype.forEach.call(root.querySelectorAll("iframe"), rewrite);
-    }
-    function start() {
-      try {
-        new MutationObserver(function (records) {
-          records.forEach(function (record) {
-            Array.prototype.forEach.call(record.addedNodes || [], scan);
-          });
-        }).observe(document.documentElement, { childList: true, subtree: true });
-        scan(document.documentElement);
-      } catch (ignored) {}
-    }
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", start, { once: true });
-    } else {
-      start();
-    }
+    try {
+      var proto = HTMLIFrameElement.prototype;
+      var desc = Object.getOwnPropertyDescriptor(proto, "srcdoc");
+      if (desc && desc.set) {
+        Object.defineProperty(proto, "srcdoc", {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get: function () { return desc.get.call(this); },
+          set: function (value) { desc.set.call(this, externalize(String(value == null ? "" : value))); },
+        });
+      }
+    } catch (ignored) {}
   })();
 
   if (window.__DBX_PLUGIN_DEBUG__) {
