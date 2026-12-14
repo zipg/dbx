@@ -517,6 +517,11 @@ fn build_window(
                     let id = other.trim_start_matches("pty-close|");
                     crate::pty::close(pty_registry.clone(), id);
                 }
+                other if other.starts_with("probe|") => {
+                    let rest = other.trim_start_matches("probe|");
+                    eprintln!("[dbx-shell][probe] {rest}");
+                    crate::render::log(&data_dir_for_bridge, &format!("页面结构探针 {rest}"));
+                }
                 other if other.starts_with("log|") => {
                     let rest = other.trim_start_matches("log|");
                     eprintln!("[dbx-shell][plugin-debug] {rest}");
@@ -629,6 +634,30 @@ fn build_window(
         });
     }
     attach_render_diagnostics(&webview, data_dir.clone());
+    {
+        // 页面结构探针（诊断用）：工作台是否挂出插件 iframe、src 是否加载
+        let data_dir_probe = data_dir.clone();
+        webview.connect_load_changed(move |webview, event| {
+            if event != webkit2gtk::LoadEvent::Finished {
+                return;
+            }
+            let webview = webview.clone();
+            let data_dir = data_dir_probe.clone();
+            glib::timeout_add_seconds_local_once(8, move || {
+                let probe = r#"(function(){
+  try {
+    var frames = Array.prototype.map.call(document.querySelectorAll('iframe'), function (f) {
+      return { src: String(f.getAttribute('src') || '').slice(0, 160), w: f.clientWidth, h: f.clientHeight };
+    });
+    var out = { title: document.title, frames: frames, frameCount: frames.length, bodyChildren: document.body ? document.body.children.length : 0 };
+    window.webkit.messageHandlers.dbxShell.postMessage('probe|' + JSON.stringify(out).slice(0, 900));
+  } catch (e) { try { window.webkit.messageHandlers.dbxShell.postMessage('probe|error:' + e); } catch (ignored) {} }
+})();"#;
+                webview.run_javascript(probe, None::<&gio::Cancellable>, |_| {});
+                let _ = data_dir;
+            });
+        });
+    }
     if let Some(manager) = &cookie_manager {
         // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
         watch_login_redirect(&webview, manager.clone(), launch);
