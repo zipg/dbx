@@ -663,9 +663,6 @@ fn build_window(
             glib::Continue(true)
         });
     }
-);
-        });
-    }
     if let Some(manager) = &cookie_manager {
         // 壳内不该出现登录页：万一会话失效（退出登录按钮、后端重启），自动重新登录再刷新。
         watch_login_redirect(&webview, manager.clone(), launch);
