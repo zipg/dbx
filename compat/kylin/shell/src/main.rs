@@ -7,6 +7,7 @@
 
 mod backend;
 mod render;
+mod pty;
 mod tray;
 // 见 compat_shim.rs：去掉 glibc 2.29 唯一符号依赖
 mod compat_shim;
@@ -110,6 +111,7 @@ fn real_main() -> i32 {
     let mut notify_test = false;
     let mut clipboard_test = false;
     let mut plugin_debug = false;
+    let mut pty_test = false;
     let mut force_safe_render = false;
     let mut verbose = std::env::var_os("DBX_SHELL_VERBOSE").is_some();
 
@@ -133,6 +135,9 @@ fn real_main() -> i32 {
             "--version" | "-V" => {
                 println!("dbx-desktop (kylin shell) {} build {}", env!("CARGO_PKG_VERSION"), render::BUILD_TAG);
                 return 0;
+            }
+            "--pty-test" => {
+                pty_test = true;
             }
             "--plugin-debug" => {
                 plugin_debug = true;
@@ -253,5 +258,6 @@ fn real_main() -> i32 {
         notify_test,
         clipboard_test,
         plugin_debug,
+        pty_test,
     )
 }

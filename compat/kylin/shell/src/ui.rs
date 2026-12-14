@@ -88,6 +88,10 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     openWindow: function (label, url) { post("open-window:" + String(label) + "|" + String(url)); },
     closeWindow: function (label) { post("close-window:" + String(label)); },
     focusWindow: function (label) { post("focus-window:" + String(label)); },
+    ptyCreate: function (id, cols, rows, command) { post("pty-create|" + String(id) + "|" + String(cols) + "|" + String(rows) + "|" + String(command || "")); },
+    ptyWrite: function (id, data) { post("pty-write|" + String(id) + "|" + String(data)); },
+    ptyResize: function (id, cols, rows) { post("pty-resize|" + String(id) + "|" + String(cols) + "|" + String(rows)); },
+    ptyClose: function (id) { post("pty-close|" + String(id)); },
     moveWindow: function (x, y) { post("move:" + Math.round(x) + ":" + Math.round(y)); },
     resize: function (direction) {
       var pointer = window.__dbxPointer || { x: 0, y: 0 };
@@ -185,6 +189,7 @@ pub fn run(
     notify_test: bool,
     clipboard_test: bool,
     plugin_debug: bool,
+    pty_test: bool,
 ) -> i32 {
     // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
     let sink = TargetSink::new(open_targets);
@@ -245,6 +250,27 @@ pub fn run(
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
             let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone(), plugin_debug_js.clone());
+            if pty_test {
+                let registry = crate::pty::registry();
+                let sink_log = data_dir.clone();
+                match crate::pty::spawn(registry.clone(), "selftest".to_string(), None, 80, 24, move |payload| {
+                    let (_, data) = payload.split_once('|').unwrap_or((payload, ""));
+                    use base64::Engine as _;
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
+                        let text = String::from_utf8_lossy(&bytes);
+                        eprintln!("[dbx-shell] PTY 输出: {text:?}");
+                        crate::render::log(&sink_log, &format!("PTY 输出: {text:?}"));
+                    }
+                }) {
+                    Ok(()) => {
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        let _ = crate::pty::write(registry.clone(), "selftest", "echo PTY_OK\n");
+                        std::thread::sleep(std::time::Duration::from_millis(900));
+                        let _ = crate::pty::write(registry, "selftest", "exit\n");
+                    }
+                    Err(error) => eprintln!("[dbx-shell] PTY 自检失败: {error}"),
+                }
+            }
             if clipboard_test {
                 clipboard_self_test(&data_dir);
             }
@@ -412,6 +438,8 @@ fn build_window(
         let window_for_bridge = window.clone();
         let app_for_bridge = app.clone();
         let context_for_bridge = context.clone();
+        let webview_for_pty = webview.clone();
+        let pty_registry = crate::pty::registry();
         let data_dir_for_bridge = data_dir.clone();
         let registry_for_bridge = windows.clone();
         ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
@@ -423,6 +451,51 @@ fn build_window(
             }
             match message.as_str() {
                 "minimize" => window_for_bridge.iconify(),
+                other if other.starts_with("pty-create|") => {
+                    let parts: Vec<&str> = other.trim_start_matches("pty-create|").split('|').collect();
+                    let id = parts.first().copied().unwrap_or_default().to_string();
+                    let cols = parts.get(1).and_then(|v| v.parse::<u16>().ok()).unwrap_or(80);
+                    let rows = parts.get(2).and_then(|v| v.parse::<u16>().ok()).unwrap_or(24);
+                    let command = parts.get(3).map(|v| v.to_string()).filter(|v| !v.is_empty());
+                    let view_for_pty = webview_for_pty.clone();
+                    let registry = pty_registry.clone();
+                    let result = crate::pty::spawn(registry, id.clone(), command, cols, rows, move |payload| {
+                        let (session, data) = payload.split_once('|').unwrap_or((payload, ""));
+                        let script = format!(
+                            "window.__DBX_PTY_DATA__ && window.__DBX_PTY_DATA__(\"{}\", \"{}\");",
+                            session.replace('"', ""),
+                            data.replace('"', "")
+                        );
+                        view_for_pty.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
+                    });
+                    match result {
+                        Ok(()) => eprintln!("[dbx-shell] PTY 会话已创建: {id}"),
+                        Err(error) => eprintln!("[dbx-shell] PTY 创建失败: {error}"),
+                    }
+                }
+                other if other.starts_with("pty-write|") => {
+                    let rest = other.trim_start_matches("pty-write|");
+                    if let Some((id, data)) = rest.split_once('|') {
+                        if let Err(error) = crate::pty::write(pty_registry.clone(), id, data) {
+                            eprintln!("[dbx-shell] PTY 写入失败: {error}");
+                        }
+                    }
+                }
+                other if other.starts_with("pty-resize|") => {
+                    let parts: Vec<&str> = other.trim_start_matches("pty-resize|").split('|').collect();
+                    if let (Some(id), Some(cols), Some(rows)) = (parts.first(), parts.get(1), parts.get(2)) {
+                        let _ = crate::pty::resize(
+                            pty_registry.clone(),
+                            id,
+                            cols.parse::<u16>().unwrap_or(80),
+                            rows.parse::<u16>().unwrap_or(24),
+                        );
+                    }
+                }
+                other if other.starts_with("pty-close|") => {
+                    let id = other.trim_start_matches("pty-close|");
+                    crate::pty::close(pty_registry.clone(), id);
+                }
                 other if other.starts_with("log|") => {
                     let rest = other.trim_start_matches("log|");
                     eprintln!("[dbx-shell][plugin-debug] {rest}");
