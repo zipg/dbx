@@ -109,6 +109,12 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
           if (body.length < INLINE_LIMIT) { return match; }
           if (/\bsrc\s*=/i.test(attrs)) { return match; }
           try {
+            var base = window.__DBX_ASSET_BASE__;
+            if (base) {
+              var assetId = "s" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+              try { window.webkit.messageHandlers.dbxShell.postMessage("asset|" + assetId + "|" + body); } catch (ignored) {}
+              return "<script" + attrs + ' src="' + base + "/a/" + assetId + '.js"></script>';
+            }
             var blob = new Blob([body], { type: "text/javascript" });
             var url = URL.createObjectURL(blob);
             return "<script" + attrs + ' src="' + url + '"></script>';
@@ -261,6 +267,12 @@ pub fn run(
     // 待打开目标：启动参数 + 二次启动转发进来的。页面已就绪就立刻派发，否则排队。
     let sink = TargetSink::new(open_targets);
     let plugin_debug_js = if plugin_debug { Some("window.__DBX_PLUGIN_DEBUG__ = true;".to_string()) } else { None };
+    let asset_port = crate::asset_server::start();
+    let asset_base_js = if asset_port > 0 {
+        Some(format!("window.__DBX_ASSET_BASE__ = \"http://127.0.0.1:{asset_port}\";"))
+    } else {
+        None
+    };
     let windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>> =
         Rc::new(RefCell::new(std::collections::HashMap::new()));
     // 默认既不要系统标题栏，也不要自绘条：窗口控件由前端渲染（与官方 Tauri 版一致）。
@@ -316,7 +328,7 @@ pub fn run(
             let launch = launch_state.clone();
             let smoke = smoke_state.borrow_mut().take();
             let watchdog = smoke.is_none();
-            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone(), plugin_debug_js.clone());
+            let (window, webview) = build_window(app, &launch, data_dir.clone(), watchdog, sink.clone(), windows.clone(), new_window_url.clone(), plugin_debug_js.clone(), asset_base_js.clone());
             if pty_test {
                 let registry = crate::pty::registry();
                 let sink_log = data_dir.clone();
@@ -462,6 +474,7 @@ fn build_window(
     windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>>,
     new_window_url: Option<String>,
     plugin_debug_js: Option<String>,
+    asset_base_js: Option<String>,
 ) -> (gtk::ApplicationWindow, WebView) {
     let context = WebContext::new();
     // 桌面环境常配了系统代理（UOS/麒麟自带），WebKit 默认会用代理去连本地后端，
@@ -497,6 +510,15 @@ fn build_window(
             "arch": std::env::consts::ARCH,
             "build": crate::render::BUILD_TAG,
         });
+        if let Some(base_js) = asset_base_js.as_deref() {
+            ucm.add_script(&UserScript::new(
+                base_js,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
+        }
         if let Some(debug_js) = plugin_debug_js.as_deref() {
             ucm.add_script(&UserScript::new(
                 debug_js,
@@ -583,6 +605,13 @@ fn build_window(
                 other if other.starts_with("pty-close|") => {
                     let id = other.trim_start_matches("pty-close|");
                     crate::pty::close(pty_registry.clone(), id);
+                }
+                other if other.starts_with("asset|") => {
+                    let rest = other.trim_start_matches("asset|");
+                    if let Some((id, code)) = rest.split_once('|') {
+                        crate::asset_server::register(id, code.to_string());
+                        eprintln!("[dbx-shell] 资产已注册: {id} ({} 字节)", code.len());
+                    }
                 }
                 other if other.starts_with("probe|") => {
                     let rest = other.trim_start_matches("probe|");
