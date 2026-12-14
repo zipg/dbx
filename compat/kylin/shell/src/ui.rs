@@ -253,15 +253,27 @@ pub fn run(
             if pty_test {
                 let registry = crate::pty::registry();
                 let sink_log = data_dir.clone();
-                match crate::pty::spawn(registry.clone(), "selftest".to_string(), None, 80, 24, move |payload| {
-                    let (_, data) = payload.split_once('|').unwrap_or((payload, ""));
-                    use base64::Engine as _;
-                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
-                        let text = String::from_utf8_lossy(&bytes);
-                        eprintln!("[dbx-shell] PTY 输出: {text:?}");
-                        crate::render::log(&sink_log, &format!("PTY 输出: {text:?}"));
-                    }
-                }) {
+                let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
+                {
+                    let sink_log = sink_log.clone();
+                    glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+                        loop {
+                            match rx.try_recv() {
+                                Ok((_, data)) => {
+                                    use base64::Engine as _;
+                                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&data) {
+                                        let text = String::from_utf8_lossy(&bytes);
+                                        eprintln!("[dbx-shell] PTY 输出: {text:?}");
+                                        crate::render::log(&sink_log, &format!("PTY 输出: {text:?}"));
+                                    }
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => return glib::Continue(true),
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::Continue(false),
+                            }
+                        }
+                    });
+                }
+                match crate::pty::spawn(registry.clone(), "selftest".to_string(), None, 80, 24, tx) {
                     Ok(()) => {
                         std::thread::sleep(std::time::Duration::from_millis(600));
                         let _ = crate::pty::write(registry.clone(), "selftest", "echo PTY_OK\n");
@@ -457,17 +469,26 @@ fn build_window(
                     let cols = parts.get(1).and_then(|v| v.parse::<u16>().ok()).unwrap_or(80);
                     let rows = parts.get(2).and_then(|v| v.parse::<u16>().ok()).unwrap_or(24);
                     let command = parts.get(3).map(|v| v.to_string()).filter(|v| !v.is_empty());
+                    let (tx, rx) = std::sync::mpsc::channel::<(String, String)>();
                     let view_for_pty = webview_for_pty.clone();
-                    let registry = pty_registry.clone();
-                    let result = crate::pty::spawn(registry, id.clone(), command, cols, rows, move |payload| {
-                        let (session, data) = payload.split_once('|').unwrap_or((payload, ""));
-                        let script = format!(
-                            "window.__DBX_PTY_DATA__ && window.__DBX_PTY_DATA__(\"{}\", \"{}\");",
-                            session.replace('"', ""),
-                            data.replace('"', "")
-                        );
-                        view_for_pty.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
+                    glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
+                        loop {
+                            match rx.try_recv() {
+                                Ok((session, data)) => {
+                                    let script = format!(
+                                        "window.__DBX_PTY_DATA__ && window.__DBX_PTY_DATA__(\"{}\", \"{}\");",
+                                        session.replace('"', ""),
+                                        data.replace('"', "")
+                                    );
+                                    view_for_pty.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => return glib::Continue(true),
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::Continue(false),
+                            }
+                        }
                     });
+                    let registry = pty_registry.clone();
+                    let result = crate::pty::spawn(registry, id.clone(), command, cols, rows, tx);
                     match result {
                         Ok(()) => eprintln!("[dbx-shell] PTY 会话已创建: {id}"),
                         Err(error) => eprintln!("[dbx-shell] PTY 创建失败: {error}"),

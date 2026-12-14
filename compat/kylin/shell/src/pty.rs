@@ -21,18 +21,15 @@ pub fn registry() -> Registry {
     Arc::new(Mutex::new(HashMap::new()))
 }
 
-/// 创建会话；`emit` 用于把输出回传给页面（在 PTY 读线程里调用）。
-pub fn spawn<F>(
+/// 创建会话；输出通过 `tx` 回到 GTK 主线程（WebView 不能跨线程用）。
+pub fn spawn(
     registry: Registry,
     id: String,
     command: Option<String>,
     cols: u16,
     rows: u16,
-    emit: F,
-) -> Result<(), String>
-where
-    F: Fn(&str) + Send + Sync + 'static,
-{
+    tx: std::sync::mpsc::Sender<(String, String)>,
+) -> Result<(), String> {
     let pty_system = native_pty_system();
     let size = PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
     let pair = pty_system.openpty(size).map_err(|error| format!("openpty 失败: {error}"))?;
@@ -52,7 +49,6 @@ where
         guard.insert(id.clone(), PtySession { writer, master: pair.master });
     }
 
-    let emit = Arc::new(emit);
     let session_id = id.clone();
     std::thread::spawn(move || {
         let mut buffer = [0u8; 8192];
@@ -62,7 +58,9 @@ where
                 Ok(read) => {
                     use base64::Engine as _;
                     let encoded = base64::engine::general_purpose::STANDARD.encode(&buffer[..read]);
-                    emit(&format!("{session_id}|{encoded}"));
+                    if tx.send((session_id.clone(), encoded)).is_err() {
+                        break;
+                    }
                 }
                 Err(_) => break,
             }
