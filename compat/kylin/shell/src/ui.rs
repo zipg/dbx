@@ -719,7 +719,10 @@ fn build_window(
         if (doc) { inner = doc.body ? doc.body.innerHTML.length : 0; text = doc.body ? String(doc.body.innerText || '').slice(0, 160) : ''; scripts = doc.scripts ? doc.scripts.length : 0; }
       } catch (e) { text = 'X:' + e.name; }
       try { var sd = f.getAttribute('srcdoc'); srcdocLen = sd ? sd.length : -1; } catch (e) {}
-      return { src: String(f.getAttribute('src') || '').slice(0, 80), srcdocLen: srcdocLen, inner: inner, scripts: scripts, text: text, w: f.clientWidth, h: f.clientHeight };
+      var html = '';
+      var blobScripts = 0;
+      try { if (doc && doc.body) { html = String(doc.body.innerHTML || '').slice(0, 220); } if (doc) { blobScripts = doc.querySelectorAll('script[src^="blob:"]').length; } } catch (e) {}
+      return { src: String(f.getAttribute('src') || '').slice(0, 80), srcdocLen: srcdocLen, inner: inner, scripts: scripts, text: text, html: html, blobScripts: blobScripts, w: f.clientWidth, h: f.clientHeight };
     });
     var out = { frames: frames, frameCount: frames.length, bodyChildren: document.body ? document.body.children.length : 0 };
     window.webkit.messageHandlers.dbxShell.postMessage('probe|' + JSON.stringify(out).slice(0, 1200));
