@@ -1,168 +1,15 @@
-name: Kylin compat package
-
-# 麒麟 V10 SP1 / 统信 UOS 兼容桌面包（x86_64 + aarch64）。
-# 组成：静态 musl dbx-web 后端 + GTK3/WebKitGTK 4.0 外壳 + 降级后的前端产物。
-# 触发：主线 Beta、正式发布、手动构建或独立修订标签 kylin-v*。
-on:
-  workflow_call:
-    inputs:
-      release_tag:
-        type: string
-        required: true
-      source_ref:
-        type: string
-        required: true
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY_BASE64:
-        required: false
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
-        required: false
-  workflow_dispatch:
-    inputs:
-      publish:
-        description: 构建完成后把产物上传到对应 tag 的 Release
-        type: boolean
-        default: false
-  push:
-    tags:
-      - "kylin-v*"
-
-concurrency:
-  group: kylin-compat-${{ inputs.release_tag || github.ref }}
-  cancel-in-progress: true
-
+name: Verify Kylin DEBs for 50752225815
+on: workflow_dispatch
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  web-dist:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.source_ref || github.ref }}
-
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Test Kylin version and update bridge
-        run: node --test scripts/kylin/*.test.mjs compat/kylin/shell/tests/*.test.mjs
-
-      - name: Set app build version
-        if: inputs.release_tag
-        env:
-          TAG: ${{ inputs.release_tag }}
-        run: node .github/scripts/set-release-version.mjs "$TAG"
-
-      - name: Apply shell source patches (fail-closed)
-        run: node scripts/kylin/patch-web-source.mjs
-
-      - name: Build frontend for WebKitGTK 4.0 (ES2020 / Safari 15.4)
-        run: pnpm exec vite build --config apps/desktop/vite.kylin.config.ts
-
-      - name: Downgrade produced assets (color-mix / media range)
-        run: node scripts/kylin/patch-web-assets.mjs --dir dist-kylin
-
-      - name: Inject ES2023 shims into index.html
-        run: node scripts/kylin/inject-web-polyfill.mjs --dir dist-kylin
-
-      - name: Gate frontend for JSC 2.38
-        run: node scripts/kylin/verify-web-compat.mjs --dir dist-kylin
-
-      - name: Upload frontend bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: dbx-kylin-dist
-          path: dist-kylin
-          if-no-files-found: error
-          retention-days: 7
-
-  web-static:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-musl
-            arch: amd64
-            rustflags: "-C target-feature=+crt-static"
-          - runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-musl
-            arch: aarch64
-            rustflags: "-C target-feature=+crt-static -C link-arg=-z -C link-arg=max-page-size=65536"
-    runs-on: ${{ matrix.runner }}
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.source_ref || github.ref }}
-
-      - name: Set app build version
-        if: inputs.release_tag
-        env:
-          TAG: ${{ inputs.release_tag }}
-        run: node .github/scripts/set-release-version.mjs "$TAG"
-
-      - uses: dtolnay/rust-toolchain@1.97.1
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Install cargo-zigbuild
-        run: pip3 install cargo-zigbuild
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: "./ -> target"
-          shared-key: kylin-web-static-${{ matrix.target }}
-          cache-on-failure: true
-
-      - name: Build static dbx-web (musl)
-        env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
-        run: |
-          cargo zigbuild --release -p dbx-web --target ${{ matrix.target }} \
-            --no-default-features --features "duckdb-sidecar,dynamodb,mq-admin,dbx-core/sqlite-bundled"
-
-      - name: Verify the binary is fully static
-        run: |
-          set -euo pipefail
-          bin="target/${{ matrix.target }}/release/dbx-web"
-          if readelf -l "$bin" | grep -q 'Requesting program interpreter'; then
-            echo "dbx-web is not fully static: ELF has a program interpreter" >&2
-            exit 1
-          fi
-          if readelf -d "$bin" | grep -q 'Shared library:'; then
-            echo "dbx-web is not fully static: dynamic shared library deps" >&2
-            exit 1
-          fi
-          mkdir -p out
-          cp "$bin" out/dbx-web-bin
-          ls -lh out/dbx-web-bin
-
-      - name: Upload backend runtime
-        uses: actions/upload-artifact@v4
-        with:
-          name: dbx-kylin-web-bin-${{ matrix.arch }}
-          path: out/dbx-web-bin
-          if-no-files-found: error
-          retention-days: 7
-
   shell:
     uses: ./.github/workflows/kylin-shell.yml
     with:
-      source_ref: ${{ inputs.source_ref || github.ref }}
-      release_tag: ${{ inputs.release_tag || '' }}
-
+      release_tag: v0.6.84-beta.20261221.1
   package:
-    needs: [web-dist, web-static, shell]
+    needs: shell
     outputs:
       version: ${{ steps.version.outputs.value }}
     strategy:
@@ -177,8 +24,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.source_ref || github.ref }}
+          ref: ${{ github.ref }}
 
+      - name: Recover existing assets from upstream
+        uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          repository: t8y2/dbx
+          run-id: 50752225815
+          pattern: dbx-kylin-*
+          path: artifacts
       - name: Download artifacts
         uses: actions/download-artifact@v5
         with:
@@ -187,9 +42,8 @@ jobs:
           path: artifacts
 
       - name: Set app build version
-        if: inputs.release_tag
         env:
-          TAG: ${{ inputs.release_tag }}
+          TAG: v0.6.84-beta.20261221.1
         run: node .github/scripts/set-release-version.mjs "$TAG"
 
       - name: Resolve version
@@ -266,47 +120,3 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish:
-    needs: package
-    env:
-      VERSION: ${{ needs.package.outputs.version }}
-    permissions:
-      contents: write
-    concurrency: kylin-publish-${{ contains(inputs.release_tag, '-beta.') && inputs.release_tag || 'stable' }}
-    if: inputs.release_tag || startsWith(github.ref, 'refs/tags/kylin-v') || inputs.publish
-    runs-on: ubuntu-22.04
-    steps:
-      # Use the caller's publishing tools even when promoting an older beta.
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v6
-        if: "!contains(inputs.release_tag, '-beta.')"
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-        if: "!contains(inputs.release_tag, '-beta.')"
-      - uses: actions/download-artifact@v5
-        with:
-          pattern: dbx-kylin-package-*
-          path: dist
-          merge-multiple: true
-
-      - name: Verify both packages
-        working-directory: dist
-        run: sha256sum -c SHA256SUMS-amd64.txt SHA256SUMS-aarch64.txt
-
-      - name: Sign stable DEB manifests
-        if: "!contains(inputs.release_tag, '-beta.')"
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_BASE64 }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          export DBX_UPDATE_NOTES="DBX 信创版 $VERSION"
-          node scripts/kylin/sign-update.mjs dist "$VERSION" feed
-
-      - name: Publish Kylin packages
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.release_tag }}
-          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
-        run: bash .github/scripts/publish-kylin.sh "$VERSION" "$TAG"
