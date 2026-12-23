@@ -71,6 +71,16 @@ fn csv_rows_with_value(path: &std::path::Path, value: &str) -> usize {
         .count()
 }
 
+fn csv_first_column_values(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.split(',').next().unwrap_or_default().trim_matches('\"').to_string())
+        .collect()
+}
+
 async fn committed_rows_with_v1(state: &AppState, connection_id: &str, database: &str, table: &str) -> String {
     let result = execute_sql_statement(
         state,
@@ -231,4 +241,39 @@ async fn live_oracle_rownum_bounded_export_runs_once_inside_manual_transaction()
     rollback_result.unwrap();
     assert_eq!(rows, ROWS, "ROWNUM-bounded export should export every row");
     assert_eq!(updated, ROWS, "ROWNUM-bounded export should see the transaction's uncommitted update");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable Oracle 11g/18c+ endpoint (DBX_LIVE_ORACLE_*)"]
+async fn live_oracle_unordered_export_does_not_repeat_rows_across_pages() {
+    let suffix = unique_id();
+    let connection_id = format!("live-oracle-export-unordered-{suffix}");
+    let table = format!("DBX_EXPORT_UNORDERED_{suffix}");
+    let service = std::env::var("DBX_LIVE_ORACLE_SERVICE").unwrap();
+    let (state, dir) = live_state(&suffix).await;
+    state.configs.write().await.insert(connection_id.clone(), live_oracle_config(&connection_id));
+    seed_table(&state, &connection_id, &service, &table).await;
+
+    let path = dir.join("unordered.csv");
+    let sql = format!("SELECT ID, V FROM {table}");
+    let request = export_request(
+        &connection_id,
+        &service,
+        &sql,
+        path.to_str().unwrap(),
+        100,
+        &format!("tab:export:{suffix}-unordered"),
+        None,
+    );
+    let result = export_query_result_core(&state, &request, None, |_| {}).await;
+    let ids = csv_first_column_values(&path);
+    let unique_ids = ids.iter().collect::<std::collections::HashSet<_>>();
+
+    let _ =
+        execute_sql_statement(&state, &connection_id, &service, &format!("DROP TABLE {table} PURGE"), None, None).await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    result.unwrap();
+    assert_eq!(ids.len(), ROWS, "unordered Oracle export should return every row");
+    assert_eq!(unique_ids.len(), ROWS, "unordered Oracle export should not repeat rows across pages");
 }

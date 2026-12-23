@@ -852,6 +852,16 @@ fn supports_streaming_offset_pagination(request: &QueryResultExportRequest, page
         && !first_sql.trim().eq_ignore_ascii_case(second_sql.trim())
 }
 
+/// Oracle-family exports must stay on one result-set cursor whenever the
+/// connection provides one. Independent ROWNUM pages are separate executions,
+/// and an unordered query has no contract that makes their row order stable.
+/// A cursor keeps all pages on the same execution and therefore preserves each
+/// row exactly once, including queries whose projected columns have no unique
+/// key.
+fn export_requires_single_result_cursor(request: &QueryResultExportRequest, use_agent_cursor: bool) -> bool {
+    use_agent_cursor && matches!(request.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+}
+
 /// Whether the export may open/continue an Agent result-session cursor.
 ///
 /// The request decides whether the driver has an Agent cursor at all; inside a
@@ -1403,11 +1413,24 @@ async fn export_query_result_core_inner(
             // LIMIT/OFFSET rewrite and no cursor session are needed.
             (request.sql.clone(), bound, false, true)
         } else {
+            // The normal Oracle planner prefers bounded ROWNUM SQL to avoid
+            // waiting for the first Agent page. That is appropriate for the
+            // interactive grid, but independent ROWNUM executions can repeat
+            // or skip rows during a large export without a stable ORDER BY.
+            // Force the export planner onto one Agent result session instead.
+            let planner_session_id = if export_requires_single_result_cursor(request, use_agent_cursor) {
+                // The planner only uses `session_id.is_some()` as the cursor
+                // selection signal. The actual execution options below keep
+                // passing the real session id, which is still absent on page 1.
+                Some(session_id.clone().unwrap_or_default())
+            } else {
+                session_id.clone()
+            };
             let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
                 sql: request.sql.clone(),
                 query_base_sql: request.query_base_sql.clone(),
                 database_type: Some(request.database_type),
-                pagination: QueryPagination { limit: this_page, offset, session_id: session_id.clone() },
+                pagination: QueryPagination { limit: this_page, offset, session_id: planner_session_id },
                 use_agent_cursor,
                 first_page_uses_actual_sql: true,
                 execution_hint: None,
@@ -3161,6 +3184,42 @@ mod tests {
             primary_key_mode: DataGridPrimaryKeyMode::Include,
             primary_keys: Vec::new(),
         }
+    }
+
+    #[test]
+    fn oracle_family_exports_force_one_result_cursor_when_available() {
+        let mut req = request("csv", None, None);
+        req.use_agent_cursor = true;
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            req.database_type = database_type;
+            assert!(export_requires_single_result_cursor(&req, true));
+            assert!(!export_requires_single_result_cursor(&req, false));
+        }
+        req.database_type = DatabaseType::Postgres;
+        assert!(!export_requires_single_result_cursor(&req, true));
+    }
+
+    #[test]
+    fn oracle_export_cursor_plan_keeps_unordered_pages_on_original_sql() {
+        let mut req = request("csv", None, None);
+        req.database_type = DatabaseType::Oracle;
+        req.use_agent_cursor = true;
+        let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: req.sql.clone(),
+            query_base_sql: req.query_base_sql.clone(),
+            database_type: Some(req.database_type),
+            pagination: QueryPagination { limit: 100, offset: 0, session_id: Some(String::new()) },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: true,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert!(plan.use_agent_result_session);
+        assert_eq!(plan.sql_to_execute, req.sql);
+        assert_eq!(plan.page_limit, Some(100));
+        assert_eq!(plan.page_offset, Some(0));
+        assert!(plan.page_sql.is_none());
     }
 
     #[test]
