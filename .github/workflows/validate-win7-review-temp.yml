@@ -1,7 +1,6 @@
 name: Win7 Cargo parallelism experiment
 on:
-  push:
-    branches: [codex/win7-ci-benchmark]
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
